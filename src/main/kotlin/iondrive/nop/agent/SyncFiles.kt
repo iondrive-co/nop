@@ -162,6 +162,9 @@ internal class SyncFiles(
     private val pulledFile = syncDir.resolve("pulled")
     private val remoteFile = syncDir.resolve("remote")
     private val placedFile = syncDir.resolve("placed")
+    private val tookFile = syncDir.resolve("took")
+    private val releasedFile = syncDir.resolve("released")
+    private val releasedRowsFile = syncDir.resolve("released-agents")
 
     private data class Seen(val saved: String, val logSize: Long, val own: String?)
 
@@ -192,7 +195,19 @@ internal class SyncFiles(
      * What [place] did: the tabs put in place, the ones left out, the files that could not be placed,
      * and why each tab left out was, for the user.
      */
-    data class Placed(val rows: Int, val dropped: Int, val failed: Int, val reasons: List<String> = emptyList())
+    data class Placed(
+        val rows: Int,
+        val dropped: Int,
+        val failed: Int,
+        val reasons: List<String> = emptyList(),
+        val tabs: List<Settings.OpenAgent> = emptyList(),
+    )
+
+    /**
+     * What the machine that took the project over in lease generation [gen] took of [from]'s tabs.
+     * The machine it took them from stops those and keeps the rest running as its own.
+     */
+    data class Took(val gen: Long, val from: String, val tabs: Set<String>)
 
     /**
      * Copies every file the open tabs need into [outDir], leaving nothing else there, and returns a
@@ -211,6 +226,7 @@ internal class SyncFiles(
         }
         val agentsFile = dataDir.resolve("agents")
         put(outDir.resolve("agents"), agentsFile)
+        put(outDir.resolve("took"), tookFile)
         val local = accounts()
         for (row in Settings.readOpenAgents(agentsFile)) {
             val sid = row.sessionId
@@ -259,10 +275,12 @@ internal class SyncFiles(
     }
 
     /**
-     * Puts what came from another machine in place on this one and makes its tabs this project's
-     * tabs. A row runs on the local account of its own name and kind, or on the one [onto] gives for
-     * it under [accountKey]; a row with neither is left out, since which account's quota a
-     * conversation spends is the user's to say.
+     * Puts what came from another machine in place on this one and adds its tabs to this project's
+     * tabs, beside the ones already open here. A row runs on the local account of its own name and
+     * kind, or on the one [onto] gives for it under [accountKey]; a row with neither is left out,
+     * since which account's quota a conversation spends is the user's to say. A row given an account
+     * of another kind carries on there from a handoff brief of its log, as a handover between
+     * accounts does, since one CLI cannot resume another's conversation.
      */
     fun place(onto: Map<String, String> = emptyMap(), now: Instant = Instant.now()): Placed {
         // A log put in place below is another file under the same name, not the one staged grown.
@@ -280,10 +298,8 @@ internal class SyncFiles(
                 reasons += "$name: $why"
             }
             val provider = Provider.byId(row.provider)
-            val account = provider?.let { p ->
-                local.firstOrNull { it.name == row.account && it.provider == p }
-                    ?: onto[accountKey(row)]?.let { chosen -> local.firstOrNull { it.name == chosen && it.provider == p } }
-            }
+            val account = provider?.let { p -> local.firstOrNull { it.name == row.account && it.provider == p } }
+                ?: onto[accountKey(row)]?.let { chosen -> local.firstOrNull { it.name == chosen } }
             val incomingLog = inDir.resolve("logs").resolve("$sid.jsonl")
             val localLog = dataRoot.resolve("sessions").resolve("$sid.jsonl")
             val incoming = if (ID.matches(sid)) runIds(incomingLog) else null
@@ -301,21 +317,134 @@ internal class SyncFiles(
                     failed += copyFile(incomingLog, localLog, asideDir.resolve("logs"), now)
                     failed += holdInbox(sid, now)
                     failed += copyTree(inDir.resolve("handoffs").resolve(sid), dataRoot.resolve("handoffs").resolve(sid), asideDir.resolve("handoffs").resolve(sid), now)
-                    failed += copyNative(sid, account, incoming + row.nativeSessionId, known, now)
-                    mapped += row.copy(
-                        account = account.name,
-                        provider = account.provider.id,
-                        authorizedModel = row.authorizedModel.takeIf { MODEL.matches(it) }.orEmpty(),
-                        authorizedReasoning = row.authorizedReasoning.takeIf { MODEL.matches(it) }.orEmpty(),
-                        pendingStart = null,
-                    )
+                    if (account.provider == provider) {
+                        failed += copyNative(sid, account, incoming + row.nativeSessionId, known, now)
+                        mapped += row.copy(
+                            account = account.name,
+                            provider = account.provider.id,
+                            authorizedModel = row.authorizedModel.takeIf { MODEL.matches(it) }.orEmpty(),
+                            authorizedReasoning = row.authorizedReasoning.takeIf { MODEL.matches(it) }.orEmpty(),
+                            pendingStart = null,
+                        )
+                    } else {
+                        val brief = briefFor(sid, localLog)
+                        if (brief == null) {
+                            failed++
+                            leaveOut("its conversation could not be summed up for ${account.name}")
+                        } else {
+                            // A model name never carries across providers: the account's own applies.
+                            mapped += row.copy(
+                                account = account.name,
+                                provider = account.provider.id,
+                                nativeSessionId = "",
+                                authorizedModel = "",
+                                authorizedReasoning = "",
+                                pendingStart = Handoff.seedPrompt(provider ?: account.provider, brief),
+                            )
+                        }
+                    }
                 }
             }
         }
         runCatching { writeAtomically(placedFile, (placedBefore + mapped.map { it.sessionId }).joinToString("\n")) }
             .onFailure { Log.warn("sync: could not note the tabs placed in $placedFile: $it") }
-        Settings.saveOpenAgents(root, mapped)
-        return Placed(mapped.size, reasons.size, failed, reasons)
+        val placedIds = mapped.map { it.sessionId }.toSet()
+        Settings.saveOpenAgents(root, Settings.loadOpenAgents(root).filterNot { it.sessionId in placedIds } + mapped)
+        return Placed(mapped.size, reasons.size, failed, reasons, mapped)
+    }
+
+    /** A handoff brief of the log [log] of tab [sid], for an account of another kind to carry on from; null when none could be written. */
+    private fun briefFor(sid: String, log: Path): Path? = try {
+        Handoff.writeFromFile(log, Handoff.nextPath(sid, dataRoot)).path
+    } catch (e: Exception) {
+        Log.warn("sync: could not write a handoff brief for tab $sid: $e")
+        null
+    }
+
+    /** Notes that this machine took the tabs [tabs] of [from]'s in lease generation [gen]; it goes with the next copy sent. */
+    fun noteTook(gen: Long, from: String, tabs: Collection<String>) {
+        val text = buildString {
+            append("gen $gen\nfrom $from\n")
+            tabs.filter { ID.matches(it) }.forEach { append("tab ").append(it).append('\n') }
+        }
+        runCatching { writeAtomically(tookFile, text) }
+            .onFailure { Log.warn("sync: could not note the tabs taken over in $tookFile: $it") }
+    }
+
+    /** What the machine last fetched from says it took when it took the project over, or null when it says nothing. */
+    fun pulledTook(): Took? {
+        val file = inDir.resolve("took")
+        if (regular(file)?.let { it.size() <= TOOK_LIMIT } != true) return null
+        val lines = runCatching { Files.readAllLines(file) }.getOrNull() ?: return null
+        val gen = lines.firstOrNull { it.startsWith("gen ") }?.removePrefix("gen ")?.trim()?.toLongOrNull() ?: return null
+        val from = lines.firstOrNull { it.startsWith("from ") }?.removePrefix("from ")?.trim()?.takeIf { ID.matches(it) } ?: return null
+        val tabs = lines.filter { it.startsWith("tab ") }.map { it.removePrefix("tab ").trim() }.filter { ID.matches(it) }.toSet()
+        return Took(gen, from, tabs)
+    }
+
+    /**
+     * This machine has lost the project to another in lease generation [gen]. The tabs it last sent
+     * that are still open may have been taken, so they are noted as given up and returned, for the
+     * caller to stop; a tab opened since the last copy was sent cannot have been, and runs on.
+     */
+    fun release(gen: Long): List<Settings.OpenAgent> {
+        val open = Settings.loadOpenAgents(root).map { it.sessionId }.toSet()
+        val sent = Settings.readOpenAgents(outDir.resolve("agents")).filter { it.sessionId in open }
+        runCatching {
+            OwnerOnly.directory(syncDir)
+            Settings.writeOpenAgents(releasedRowsFile, sent)
+            writeAtomically(releasedFile, "gen $gen\n")
+        }.onFailure { Log.warn("sync: could not note the tabs given up in $releasedFile: $it") }
+        return sent
+    }
+
+    /** The tabs [release] gave up that are not settled yet: none taken back and none known to be taken. */
+    fun releasedRows(): List<Settings.OpenAgent> =
+        if (regular(releasedFile) == null) emptyList() else Settings.readOpenAgents(releasedRowsFile)
+
+    private fun releasedGen(): Long? =
+        runCatching { Files.readString(releasedFile).trim().removePrefix("gen ").trim().toLong() }.getOrNull()
+
+    /** This project's tabs without the ones given up, before anything restores them. */
+    fun pruneReleased() {
+        val ids = releasedRows().map { it.sessionId }.toSet()
+        if (ids.isEmpty()) return
+        val rows = Settings.loadOpenAgents(root)
+        val kept = rows.filterNot { it.sessionId in ids }
+        if (kept.size != rows.size) Settings.saveOpenAgents(root, kept)
+    }
+
+    /**
+     * The tabs given up that the machine holding the project did not take, once what was last
+     * fetched from it says what it took from this one, [seat], in the generation they were given up
+     * in: added back to this project's tabs and returned, for the caller to start again.
+     */
+    fun reclaimReleased(seat: String): List<Settings.OpenAgent> {
+        val gen = releasedGen() ?: return emptyList()
+        val took = pulledTook() ?: return emptyList()
+        if (took.from != seat || took.gen != gen) return emptyList()
+        return settleReleased { it.sessionId !in took.tabs }
+    }
+
+    /**
+     * The tabs given up and not settled yet that are not among [incoming], the tabs a takeover is
+     * about to bring: the machine they were given up to no longer has them, so they come back here.
+     */
+    fun reclaimReleasedBesides(incoming: Set<String>): List<Settings.OpenAgent> =
+        settleReleased { it.sessionId !in incoming }
+
+    private fun settleReleased(back: (Settings.OpenAgent) -> Boolean): List<Settings.OpenAgent> {
+        if (regular(releasedFile) == null) return emptyList()
+        val returning = releasedRows().filter(back)
+        if (returning.isNotEmpty()) {
+            val rows = Settings.loadOpenAgents(root)
+            Settings.saveOpenAgents(root, rows + returning.filter { r -> rows.none { it.sessionId == r.sessionId } })
+        }
+        runCatching {
+            Files.deleteIfExists(releasedFile)
+            Files.deleteIfExists(releasedRowsFile)
+        }.onFailure { Log.warn("sync: could not clear $releasedFile: $it") }
+        return returning
     }
 
     /** The tabs another machine sent, as it sent them. */
@@ -331,9 +460,12 @@ internal class SyncFiles(
             .associateBy(::accountKey)
     }
 
-    /** The local accounts a tab that ran on [row]'s account could run on instead: the ones of its kind. */
-    fun accountsFor(row: Settings.OpenAgent): List<String> =
-        accounts().filter { it.provider.id == row.provider }.map { it.name }
+    /**
+     * The local accounts a tab that ran on [row]'s account could run on instead: the ones of its kind
+     * first, which resume its conversation, then the others, which carry on from a handoff brief.
+     */
+    fun accountsFor(row: Settings.OpenAgent): List<Account> =
+        accounts().sortedBy { if (it.provider.id == row.provider) 0 else 1 }
 
     /** The log another machine sent for the tab [sessionId], or null when it sent none. */
     fun viewedLog(sessionId: String): Path? =
@@ -674,6 +806,9 @@ internal class SyncFiles(
 
         /** Larger than any inbox nop writes; one beyond it is not read. */
         private const val INBOX_LIMIT = 8L * 1024 * 1024
+
+        /** Larger than any note of tabs taken over; one beyond it is not read. */
+        private const val TOOK_LIMIT = 1L * 1024 * 1024
 
         /** How a tab's account is named in what [place] is told to run it on. */
         fun accountKey(row: Settings.OpenAgent): String = row.provider + "/" + row.account

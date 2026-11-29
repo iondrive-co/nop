@@ -783,8 +783,10 @@ object Settings {
             .toList()
     }
 
-    fun saveOpenAgents(projectPath: Path, agents: List<OpenAgent>) {
-        val f = projectDataDir(projectPath).resolve("agents")
+    fun saveOpenAgents(projectPath: Path, agents: List<OpenAgent>) = writeOpenAgents(projectDataDir(projectPath).resolve("agents"), agents)
+
+    /** [agents] written to [f] as [readOpenAgents] reads them back. */
+    fun writeOpenAgents(f: Path, agents: List<OpenAgent>) {
         runCatching {
             Files.createDirectories(f.parent)
             // Tabs and newlines are the record separators, so a title carrying one is flattened on

@@ -170,6 +170,22 @@ class AgentSessions {
         // identical on screen — a state file with no rows in it, and a restore that never ran — and
         // only one of them is a bug.
         Log.info("restoring ${rows.size} agent tab(s) in ${dir.name}")
+        put(rows, dir, accounts, reorder = true)
+    }
+
+    /**
+     * Adds the agent tabs [rows] records after the ones open, as [restore] does but at any time: tabs
+     * a synced project's takeover brought from another machine, or ones it gave up and got back. A
+     * tab already open is left as it is.
+     */
+    fun addRestored(rows: List<Settings.OpenAgent>, dir: File, accounts: List<Account>) {
+        val fresh = rows.filter { row -> _sessions.none { it.sessionId == row.sessionId } }
+        if (fresh.isEmpty()) return
+        Log.info("adding ${fresh.size} agent tab(s) in ${dir.name}")
+        put(fresh, dir, accounts, reorder = false)
+    }
+
+    private fun put(rows: List<Settings.OpenAgent>, dir: File, accounts: List<Account>, reorder: Boolean) {
         // A tab carried across a restart is already here (see [adopt]). It keeps its place in the
         // strip, which is the place its row has, so the strip is put in row order once all are in.
         val carried = _sessions.toList()
@@ -211,7 +227,7 @@ class AgentSessions {
                 ),
             )
         }
-        if (carried.isNotEmpty()) {
+        if (reorder && carried.isNotEmpty()) {
             val order = rows.map { it.sessionId }
             val sorted = _sessions.sortedBy { s -> order.indexOf(s.sessionId).let { if (it < 0) Int.MAX_VALUE else it } }
             if (sorted != _sessions.toList()) {
@@ -366,8 +382,7 @@ class AgentSessions {
         _sessions.clear()
         selectedId = null
         pickerTabVisible = true
-        // A project whose tabs were stopped because another machine took it over gets them back
-        // from [restore] when this machine takes it over again.
+        // A project whose tabs were all closed gets them back from [restore] when it is next opened.
         restored = false
     }
 }

@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import iondrive.nop.Settings
+import iondrive.nop.agent.Account
 import iondrive.nop.agent.ConversationSummaryState
 import iondrive.nop.agent.ProjectSync
 import iondrive.nop.agent.Provider
@@ -53,12 +54,13 @@ import java.nio.file.Path
 import java.time.Instant
 
 /**
- * The agent pane of a project another machine holds: that machine's tabs as it last sent them, each
- * one's conversation readable and none of them running here, and the one way to have them run here
- * instead, which always asks first.
+ * The agent pane of a project another machine holds, showing that machine's tabs as it last sent
+ * them, each one's conversation readable and none of them running here, and the one way to have them
+ * run here instead, which always asks first. [localTabs] counts this machine's own tabs, a click away
+ * at [onShowLocal]; [onSetUpAccounts] opens the accounts, for a tab of one this machine lacks.
  */
 @Composable
-internal fun SyncViewerPanel(sync: ProjectSync) {
+internal fun SyncViewerPanel(sync: ProjectSync, localTabs: Int, onShowLocal: () -> Unit, onSetUpAccounts: () -> Unit) {
     val view = sync.view
     var chosen by remember(sync) { mutableStateOf<String?>(null) }
     var confirming by remember(sync) { mutableStateOf(false) }
@@ -68,7 +70,7 @@ internal fun SyncViewerPanel(sync: ProjectSync) {
         Modifier.fillMaxSize().background(JewelTheme.globalColors.panelBackground)
             .padding(bottom = LocalTerminalBottomInset.current),
     ) {
-        SyncBanner(sync, view, onTakeOver = { confirming = true })
+        SyncBanner(sync, view, localTabs, onShowLocal, onTakeOver = { confirming = true })
         Row(Modifier.fillMaxSize()) {
             Column(
                 Modifier.width(240.dp).fillMaxHeight().verticalScroll(rememberScrollState()).padding(vertical = 4.dp),
@@ -96,6 +98,40 @@ internal fun SyncViewerPanel(sync: ProjectSync) {
                 sync.takeOver(onto)
             },
             onCancel = { confirming = false },
+            onSetUpAccounts = {
+                confirming = false
+                onSetUpAccounts()
+            },
+        )
+    }
+}
+
+/**
+ * The line over this machine's own tabs of a project another machine holds: they run here and are
+ * sent nowhere until this machine takes the project over, and the other machine's tabs are a click
+ * away at [onShowHeld].
+ */
+@Composable
+internal fun SyncLocalBar(sync: ProjectSync, onShowHeld: () -> Unit) {
+    val view = sync.view
+    val holder = view.lease?.host?.ifEmpty { null } ?: "Another machine"
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            "$holder holds this project's synced tabs. Tabs here stay on this machine, and join them when you take over.",
+            color = AgentMuted,
+            modifier = Modifier.weight(1f),
+        )
+        Link("Show $holder's tabs (${view.rows.size})", onClick = onShowHeld)
+    }
+    view.takenOverBy?.let {
+        Text(
+            "$it took this project over, so the tabs it took stopped here.",
+            color = ChangeColors.CONFLICT,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
         )
     }
 }
@@ -147,7 +183,7 @@ internal fun SyncStatusLine(sync: ProjectSync, starting: Boolean) {
 }
 
 @Composable
-private fun SyncBanner(sync: ProjectSync, view: SyncView, onTakeOver: () -> Unit) {
+private fun SyncBanner(sync: ProjectSync, view: SyncView, localTabs: Int, onShowLocal: () -> Unit, onTakeOver: () -> Unit) {
     val border = if (JewelTheme.isDark) Color(0xFF393B40) else Color(0xFFD3D5DB)
     val since = sinceCheckIn(view)
     Column(
@@ -166,7 +202,7 @@ private fun SyncBanner(sync: ProjectSync, view: SyncView, onTakeOver: () -> Unit
             }
         }
         view.takenOverBy?.let {
-            Text("$it took this project over, so its agents here were stopped.", color = ChangeColors.CONFLICT)
+            Text("$it took this project over, so the tabs it took stopped here.", color = ChangeColors.CONFLICT)
         }
         val lease = view.lease
         if (lease != null && since != null) {
@@ -177,6 +213,14 @@ private fun SyncBanner(sync: ProjectSync, view: SyncView, onTakeOver: () -> Unit
             )
         }
         Text("Its tabs are shown here read-only. Taking over stops them there and starts them here.", color = AgentMuted)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "Tabs you open on this machine stay here until you take over, then join the synced ones.",
+                color = AgentMuted,
+                modifier = Modifier.weight(1f),
+            )
+            Link(if (localTabs == 0) "Open a tab here" else "This machine's tabs ($localTabs)", onClick = onShowLocal)
+        }
         view.error?.let { Text("Could not reach ${sync.target}: $it", color = ChangeColors.CONFLICT) }
     }
 }
@@ -229,16 +273,32 @@ private class Fetched(val log: Path?, val stamp: Pair<Long, Long>?)
 
 /**
  * Asks once, however many tabs are open, before taking the project from the machine that holds it,
- * saying what that machine was working on next to what this checkout is.
+ * saying what that machine was working on next to what this checkout is. The holder's latest tabs
+ * are fetched first, so what it asks about is what the takeover brings.
  *
- * Tabs that ran on an account this machine has none by the name of are named here, with the choice
- * of a local account to run them on: which account's quota a conversation spends is never picked
- * for the user, so left alone they stay behind.
+ * Tabs that ran on an account this machine has none by the name of are named here by account, each
+ * with the choice of a local account to carry on on: one of the same kind resumes the conversation,
+ * one of another kind carries on from a handoff brief, as a handover does. Or they can stay running
+ * on the other machine. Which account's quota a conversation spends is never picked for the user
+ * across kinds: an account of the same kind is offered first, and with none the tabs stay unless
+ * the user chooses. [onSetUpAccounts] is for setting up the account they ran on here instead.
  */
 @Composable
-private fun TakeOverDialog(sync: ProjectSync, view: SyncView, onConfirm: (Map<String, String>) -> Unit, onCancel: () -> Unit) {
+private fun TakeOverDialog(
+    sync: ProjectSync,
+    view: SyncView,
+    onConfirm: (Map<String, String>) -> Unit,
+    onCancel: () -> Unit,
+    onSetUpAccounts: () -> Unit,
+) {
     val lease = view.lease
-    val unmatched by produceState(emptyList<UnmatchedAccount>(), sync, view.pulled) {
+    var fetched by remember(sync) { mutableStateOf(false) }
+    LaunchedEffect(sync) {
+        sync.refresh().join()
+        fetched = true
+    }
+    val unmatched by produceState<List<UnmatchedAccount>?>(null, sync, view.pulled, fetched) {
+        if (!fetched) return@produceState
         value = withContext(Dispatchers.IO) {
             runCatching {
                 sync.files.unmatchedAccounts(view.rows).map { (key, row) ->
@@ -248,22 +308,34 @@ private fun TakeOverDialog(sync: ProjectSync, view: SyncView, onConfirm: (Map<St
         }
     }
     val onto = remember(sync) { mutableStateMapOf<String, String>() }
+    // An account of the tabs' own kind is the one to carry on on unless the user says otherwise.
+    LaunchedEffect(unmatched) {
+        unmatched?.forEach { missing ->
+            if (missing.key !in onto) missing.options.firstOrNull { it.provider.id == missing.row.provider }?.let { onto[missing.key] = it.name }
+        }
+    }
     val here by produceState<Pair<String, Boolean>?>(null, sync) {
         value = withContext(Dispatchers.IO) { runCatching { sync.localHead() to sync.localDirty() }.getOrNull() }
     }
     val holder = lease?.host ?: "the other machine"
     val tabs = view.rows.size
-    DialogFrame(title = "Take over this project's agents?", onClose = onCancel, size = DpSize(480.dp, Dp.Unspecified)) {
+    DialogFrame(title = "Take over this project's agents?", onClose = onCancel, size = DpSize(520.dp, Dp.Unspecified)) {
         Text("Take over this project's agents?", fontWeight = FontWeight.SemiBold)
-        val fetched = when (tabs) {
-            0 -> "$holder has no agent tabs open, so this machine starts with none, in place of any it had."
-            1 -> "The tab $holder has open is fetched and started here, in place of any tabs this machine had."
-            else -> "The $tabs tabs $holder has open are fetched and started here, in place of any tabs this machine had."
+        if (!fetched || unmatched == null) {
+            Text("Fetching the latest tabs from $holder…", color = AgentMuted)
+        } else {
+            val brought = when (tabs) {
+                0 -> "$holder has no agent tabs open."
+                1 -> "The tab $holder has open is fetched and started here."
+                else -> "The $tabs tabs $holder has open are fetched and started here."
+            }
+            Text(
+                "$brought The tabs open on this machine stay open beside them. $holder stops the tabs taken " +
+                    "and becomes a read-only view the next time it checks in, within about a minute if it is " +
+                    "running; if it is off, when it next starts.",
+            )
         }
-        Text(
-            "$fetched $holder stops its agents and becomes a read-only view the next time it checks in, " +
-                "within about a minute if it is running; if it is off, when it next starts.",
-        )
+        view.error?.let { Text("Could not fetch from ${sync.target}: $it", color = ChangeColors.CONFLICT) }
         if (lease != null) {
             val theirs = lease.head.take(10).ifEmpty { "unknown" } + if (lease.dirty) ", with uncommitted changes" else ""
             Text("$holder's checkout: $theirs", color = AgentMuted)
@@ -286,19 +358,28 @@ private fun TakeOverDialog(sync: ProjectSync, view: SyncView, onConfirm: (Map<St
         if (lease?.dirty == true) {
             Text("Uncommitted changes there stay there: only the agents' conversations come across.", color = ChangeColors.CONFLICT)
         }
-        unmatched.forEach { missing ->
+        unmatched.orEmpty().forEach { missing ->
             val what = if (missing.tabs == 1) "1 tab ran" else "${missing.tabs} tabs ran"
-            val kind = Provider.entries.firstOrNull { it.id == missing.row.provider }?.label ?: missing.row.provider
-            if (missing.options.isEmpty()) {
-                Text("$what on ${missing.row.account}, and this machine has no $kind account, so they stay behind.", color = ChangeColors.CONFLICT)
-            } else {
-                Text("$what on ${missing.row.account}, an account this machine does not have.", color = ChangeColors.CONFLICT)
-                ChoicePicker(
-                    label = "Run them here on",
-                    options = listOf(LEAVE_BEHIND) + missing.options,
-                    selected = onto[missing.key] ?: LEAVE_BEHIND,
-                    onSelect = { if (it == LEAVE_BEHIND) onto.remove(missing.key) else onto[missing.key] = it },
-                )
+            val kind = providerLabel(missing.row.provider)
+            val stay = "Leave ${if (missing.tabs == 1) "it" else "them"} running on $holder"
+            val labels = missing.options.associateBy { account ->
+                if (account.provider.id == missing.row.provider) account.name
+                else "${account.name} (${account.provider.label}, from a handoff brief)"
+            }
+            Text("$what on $kind account ${missing.row.account}, which this machine does not have.", color = ChangeColors.CONFLICT)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) {
+                    ChoicePicker(
+                        label = "Carry on on",
+                        options = labels.keys.toList() + stay,
+                        selected = labels.entries.firstOrNull { it.value.name == onto[missing.key] }?.key ?: stay,
+                        onSelect = { label ->
+                            val account = labels[label]
+                            if (account == null) onto.remove(missing.key) else onto[missing.key] = account.name
+                        },
+                    )
+                }
+                Link("Set up an account…", onClick = onSetUpAccounts)
             }
         }
         Row(
@@ -306,15 +387,15 @@ private fun TakeOverDialog(sync: ProjectSync, view: SyncView, onConfirm: (Map<St
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
         ) {
             OutlinedButton(onClick = onCancel) { Text("Cancel") }
-            DefaultButton(onClick = { onConfirm(onto.toMap()) }) { Text("Take over") }
+            DefaultButton(onClick = { onConfirm(onto.toMap()) }, enabled = fetched && unmatched != null) { Text("Take over") }
         }
     }
 }
 
-/** An account the holder's tabs ran on that this machine has none by the name of, and what could stand in for it. */
-private class UnmatchedAccount(val key: String, val row: Settings.OpenAgent, val tabs: Int, val options: List<String>)
+/** An account the holder's tabs ran on that this machine has none by the name of, and the local accounts that could carry on. */
+private class UnmatchedAccount(val key: String, val row: Settings.OpenAgent, val tabs: Int, val options: List<Account>)
 
-private const val LEAVE_BEHIND = "no account: leave them behind"
+private fun providerLabel(id: String): String = Provider.entries.firstOrNull { it.id == id }?.label ?: id
 
 /** Seconds since the holder last checked in, counted on from when the remote said, or null when it has not. */
 @Composable

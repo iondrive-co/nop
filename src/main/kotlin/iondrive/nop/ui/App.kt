@@ -957,17 +957,25 @@ fun App(
     val agentSessions = remember(projectPath, rootPath) {
         AgentSessionStore.of(root = rootPath, project = projectPath)
     }
-    // Whether this machine holds the project's agent tabs, when they are kept on a remote machine as
-    // well. Looked up off the UI thread, since the first look reads the repository's origin; null
-    // until then, and a lookup holding null when the project is not synced at all. Until this
-    // machine holds the project nothing here may restore, save, open or move a tab: another machine
-    // may be running them, and its tabs are the ones that count.
+    // Whether it is known which machine holds the project's agent tabs, when they are kept on a
+    // remote as well. Looked up off the UI thread, since the first look reads the repository's
+    // origin; null until then, and a lookup holding null when the project is not synced at all.
+    // Until it is known nothing here may restore, save, open or move a tab: the tabs this machine had
+    // may be about to be given up to another. Once it is, the tabs here are this machine's own either
+    // way: the synced ones when it holds the project, and ones that stay here when another machine does.
     // Looked up again when the remote is changed in the settings, which replaces every project's sync.
     val syncLookup by produceState(ProjectSyncStore.peek(rootPath), rootPath, projectPath, ProjectSyncStore.revision) {
         value = SyncLookup(withContext(Dispatchers.IO) { ProjectSyncStore.of(rootPath, projectPath) })
     }
     val sync = syncLookup?.sync
-    val agentOwner = syncLookup != null && (sync == null || sync.view.role == SyncRole.Owner)
+    val agentReady = syncLookup != null && (sync == null || sync.view.role != SyncRole.Starting)
+    // While another machine holds the project: whether the agent pane shows that machine's tabs,
+    // read-only, or this machine's own. Its tabs first, unless this machine has tabs of its own open.
+    var showHeldTabs by remember(rootPath) { mutableStateOf(true) }
+    val syncRole = sync?.view?.role
+    LaunchedEffect(sync, syncRole) {
+        if (syncRole == SyncRole.Viewer) showHeldTabs = agentSessions.sessions.isEmpty()
+    }
     val otherProjects = remember(allOpenProjects, rootPath) {
         allOpenProjects
             .map { it.toAbsolutePath().normalize() }
@@ -999,8 +1007,8 @@ fun App(
                     TerminalStore.Terminals.forProject(targetRoot)
                 }.sessionTab = ToolTab.Agent
                 onRevealProject(targetNorm)
-            } else if (!ProjectSyncStore.owning(rootPath) || !ProjectSyncStore.owning(targetRoot)) {
-                Log.warn("not sending agent $sessionId to $targetNorm: another machine holds the agents of one of the two projects")
+            } else if (!ProjectSyncStore.settled(rootPath) || !ProjectSyncStore.settled(targetRoot)) {
+                Log.warn("not sending agent $sessionId to $targetNorm: it is not known yet which machine holds the agents of one of the two projects")
             }
         }
     }
@@ -1097,10 +1105,10 @@ fun App(
     // CLI to run, an empty list is "not read yet" as much as "none configured", and saving over the
     // file before they arrive would cost the user every tab in it.
     //
-    // Not until this machine holds the project, when it is synced: before that the file may be about
-    // to be replaced by the tabs another machine sent, and a restore would run them here as well.
-    LaunchedEffect(rootPath, agentSessions, agentAccounts, agentOwner) {
-        if (agentAccounts.isEmpty() || !agentOwner) return@LaunchedEffect
+    // Not until it is known which machine holds the project, when it is synced: before that the file
+    // may still list tabs this machine is about to give up to another, and a restore would run them here as well.
+    LaunchedEffect(rootPath, agentSessions, agentAccounts, agentReady) {
+        if (agentAccounts.isEmpty() || !agentReady) return@LaunchedEffect
         val saved = withContext(Dispatchers.IO) { Settings.loadOpenAgents(rootPath) }
         // Guarded inside the store's collection, which outlives this composition: coming back to the
         // project must not restore a second copy of every tab. See AgentSessions.restore.
@@ -1111,10 +1119,8 @@ fun App(
         snapshotFlow { agentSessions.sessions.mapNotNull { it.asOpenAgent() } }
             .distinctUntilChanged()
             .collectLatest { rows ->
-                // Asked again at each write: a machine that has just been taken over stops its tabs,
-                // and the empty strip that leaves is not this project's tabs.
                 withContext(Dispatchers.IO) {
-                    if (ProjectSyncStore.owning(rootPath)) Settings.saveOpenAgents(rootPath, rows)
+                    if (ProjectSyncStore.settled(rootPath)) Settings.saveOpenAgents(rootPath, rows)
                 }
             }
     }
@@ -2089,7 +2095,7 @@ fun App(
                                 onShowPicker = {
                                     // In a project another machine holds the pane is that
                                     // machine's tabs, read-only: nothing to pick from here.
-                                    if (agentOwner) agentSessions.showPicker()
+                                    if (agentReady) agentSessions.showPicker()
                                     showSession(ToolTab.Agent)
                                 },
                                 onSelectAgent = { id ->
@@ -2147,11 +2153,20 @@ fun App(
                                         // Not yet known whether the project is synced: drawing the
                                         // picker now could start a tab another machine holds.
                                         syncLookup == null -> Box(Modifier.fillMaxSize())
-                                        sync != null && role == SyncRole.Viewer -> SyncViewerPanel(sync)
+                                        sync != null && role == SyncRole.Viewer && showHeldTabs -> SyncViewerPanel(
+                                            sync = sync,
+                                            localTabs = agentSessions.sessions.size,
+                                            onShowLocal = { showHeldTabs = false },
+                                            onSetUpAccounts = { showAccounts = true },
+                                        )
                                         sync != null && role == SyncRole.Starting &&
                                             agentSessions.sessions.isEmpty() -> SyncStartingPanel(sync)
                                         else -> Column(Modifier.fillMaxSize()) {
-                                            if (sync != null) SyncStatusLine(sync, starting = role == SyncRole.Starting)
+                                            if (sync != null && role == SyncRole.Viewer) {
+                                                SyncLocalBar(sync, onShowHeld = { showHeldTabs = true })
+                                            } else if (sync != null) {
+                                                SyncStatusLine(sync, starting = role == SyncRole.Starting)
+                                            }
                                             Box(Modifier.weight(1f).fillMaxWidth()) {
                                                 AgentPanel(
                                                     state = agentSessions,
@@ -2200,11 +2215,10 @@ fun App(
                                                         }
                                                     },
                                                     onLaunch = launch@{ account ->
-                                                        // Until the remote has said this machine holds
-                                                        // the project, a new tab could be one more
-                                                        // agent beside another machine's.
-                                                        if (!agentOwner) {
-                                                            Log.warn("not starting an agent in $rootPath: not known to hold its agents yet")
+                                                        // Until the remote has said which machine holds
+                                                        // the project, the tabs here are not settled.
+                                                        if (!agentReady) {
+                                                            Log.warn("not starting an agent in $rootPath: not known yet which machine holds its agents")
                                                             return@launch
                                                         }
                                                         // HEAD now is what the Diff tab's "session" base means
@@ -2217,8 +2231,8 @@ fun App(
                                                         showSession(ToolTab.Agent)
                                                     },
                                                     onReopen = reopen@{ past ->
-                                                        if (!agentOwner) {
-                                                            Log.warn("not reopening ${past.title} in $rootPath: not known to hold its agents yet")
+                                                        if (!agentReady) {
+                                                            Log.warn("not reopening ${past.title} in $rootPath: not known yet which machine holds its agents")
                                                             return@reopen
                                                         }
                                                         // Native resume, not a replay of a summary: the vendor

@@ -157,6 +157,25 @@ class AgentSessionsTest {
     }
 
     @Test
+    fun `tabs added after the restore go after the open ones, and none twice`(@TempDir tmp: Path) {
+        val codex = account("codex", Provider.OpenAI)
+        fun row(sid: String) = Settings.OpenAgent(
+            sessionId = sid, title = "Tab $sid", account = codex.name,
+            provider = codex.provider.id, nativeSessionId = "conversation-$sid", titleIsUsers = true,
+        )
+        val state = sessions()
+        state.restore(listOf(row("first"), row("second")), tmp.toFile(), listOf(codex))
+        // A restore is once per run, whatever asks again.
+        state.restore(listOf(row("third")), tmp.toFile(), listOf(codex))
+        assertEquals(listOf("first", "second"), state.sessions.map { it.sessionId })
+
+        state.addRestored(listOf(row("second"), row("third")), tmp.toFile(), listOf(codex))
+        assertEquals(listOf("first", "second", "third"), state.sessions.map { it.sessionId })
+        state.addRestored(listOf(row("fourth").copy(account = "gone")), tmp.toFile(), listOf(codex))
+        assertEquals(3, state.sessions.size)
+    }
+
+    @Test
     fun `restoring an automatically injected title recovers a delayed request`(@TempDir tmp: Path) {
         val state = sessions()
         val codex = account("codex", Provider.OpenAI)

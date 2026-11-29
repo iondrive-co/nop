@@ -36,7 +36,10 @@ internal enum class SyncRole {
     /** This machine holds the project: its tabs run here and are sent to the remote. */
     Owner,
 
-    /** Another machine holds the project: its tabs are shown here, read-only, until this one takes over. */
+    /**
+     * Another machine holds the project: its tabs are shown here, read-only, until this one takes
+     * over. Tabs opened here meanwhile are this machine's alone, and join the synced ones then.
+     */
     Viewer,
 }
 
@@ -60,6 +63,7 @@ internal data class SyncView(
     val busy: Boolean = false,
     val pending: Boolean = false,
     val notice: String? = null,
+    val refreshing: Boolean = false,
 )
 
 /** A project's sync once it has been looked up: [sync] is null when the project is not synced. */
@@ -70,9 +74,11 @@ internal class SyncLookup(val sync: ProjectSync?)
  * there as they change, every [interval].
  *
  * The holder checks in each time; a check-in that is turned down means another machine has taken
- * the project, and this one stops its agents and becomes a viewer of the other's. A viewer fetches
- * the holder's tabs each time, and takes the project over only when the user asks it to, which
- * fetches the holder's latest and puts them in place here before this machine's agents start.
+ * the project, and this one becomes a viewer of the other's. It stops the tabs the other may have
+ * taken, which are the ones it last sent, and starts again any the other says it did not take. A
+ * viewer fetches the holder's tabs each time and runs tabs of its own beside them, which are sent
+ * nowhere; it takes the project over only when the user asks it to, which fetches the holder's latest
+ * and puts them in place here beside its own, and notes which it took for the holder to read.
  *
  * What the remote said is kept in plain fields under [mutex], which every exchange with it holds;
  * [view] is the copy the UI reads, handed over through [post].
@@ -88,16 +94,30 @@ internal class ProjectSync(
     val target: String,
     private val head: () -> String,
     private val dirty: () -> Boolean,
-    private val stopSessions: () -> Unit,
+    /** Stops the tabs of these ids here: another machine has, or may have, taken them. Run through [post]. */
+    private val stopSessions: (Set<String>) -> Unit,
+    /**
+     * Starts these tabs here beside the ones open, already written to the project's tabs: brought by
+     * a takeover, or given up and then not taken after all. Called off the UI thread.
+     */
+    private val addSessions: (List<Settings.OpenAgent>) -> Unit = {},
     private val post: (() -> Unit) -> Unit = { SwingUtilities.invokeLater(it) },
     private val interval: Duration = 30.seconds,
 ) {
     var view by mutableStateOf(SyncView())
         private set
 
-    /** Whether this machine's agents may run and its tab strip be saved. */
+    /** Whether this machine holds the project, so its tabs are the ones sent. */
     @Volatile
     var owning = false
+        private set
+
+    /**
+     * Whether it is known yet which machine holds the project. Until it is, nothing may restore or
+     * open a tab here: the tabs this machine had may be about to be given up to another.
+     */
+    @Volatile
+    var settled = false
         private set
 
     /** Whether the remote has answered since this machine last became the holder, so the tabs here are its to send. */
@@ -145,6 +165,19 @@ internal class ProjectSync(
                 guarded { claimFromHolder(onto) }
             } finally {
                 update { it.copy(busy = false) }
+            }
+        }
+    }
+
+    /** Fetches the holder's latest tabs now rather than at the next check: a takeover is about to be asked about. */
+    fun refresh(): Job = scope.launch {
+        mutex.withLock {
+            if (owning) return@withLock
+            update { it.copy(refreshing = true) }
+            try {
+                guarded { viewerTick() }
+            } finally {
+                update { it.copy(refreshing = false) }
             }
         }
     }
@@ -211,10 +244,21 @@ internal class ProjectSync(
     private fun update(change: (SyncView) -> SyncView) {
         val next = change(state)
         state = next
+        if (next.role != SyncRole.Starting) settled = true
         post { view = next }
     }
 
-    private fun stop() = post(stopSessions)
+    private fun stop(ids: Set<String>) {
+        if (ids.isNotEmpty()) post { stopSessions(ids) }
+    }
+
+    /** Starts again the tabs given up that the holder, by what it sent, did not take. */
+    private fun reclaim() {
+        val back = files.reclaimReleased(seat)
+        if (back.isEmpty()) return
+        Log.info("sync: ${back.size} tab(s) of ${root.fileName} were not taken over, so they run here again")
+        addSessions(back)
+    }
 
     private fun readRetrying(): SyncReply = retrying { link.read(key) }
 
@@ -242,15 +286,26 @@ internal class ProjectSync(
             return
         }
         val lease = reply.lease
+        // Held here when this machine last knew: one that is another's now was taken over while
+        // nop was not running here, and the tabs it last sent are that machine's.
+        val heldHere = cached?.seat == seat
         when {
             lease == null && (cached == null || cached.seat == seat) -> {
                 val claimed = retrying { claim(0) }
                 val now = claimed.lease
-                if (claimed.ok && now != null) becomeOwner(now, claimed) else becomeViewer(claimed)
+                if (claimed.ok && now != null) {
+                    becomeOwner(now, claimed)
+                } else {
+                    if (heldHere && now != null) files.release(now.gen)
+                    becomeViewer(claimed)
+                }
             }
             lease == null -> becomeViewer(reply, shown = cached)
             lease.seat == seat -> becomeOwner(lease, reply)
-            else -> becomeViewer(reply)
+            else -> {
+                if (heldHere) files.release(lease.gen)
+                becomeViewer(reply)
+            }
         }
     }
 
@@ -274,10 +329,10 @@ internal class ProjectSync(
             }
             else -> {
                 owning = false
+                files.pruneReleased()
                 update {
                     it.copy(role = SyncRole.Viewer, lease = cached, error = error, rows = shownRows(cached), pulled = it.pulled + 1)
                 }
-                stop()
             }
         }
     }
@@ -346,22 +401,28 @@ internal class ProjectSync(
         }
     }
 
-    /** Another machine has taken the project: this one's agents stop and it shows the other's. */
+    /**
+     * Another machine has taken the project: the tabs this one last sent stop, since the other may
+     * be running them now, and it shows the other's. What the other says it took, once it has sent
+     * that, starts the rest again here; a tab opened since the last copy was sent runs on throughout.
+     */
     private fun deposed(reply: SyncReply) {
         val lease = reply.lease ?: return
-        Log.info("sync: ${lease.host} has taken over ${root.fileName}; stopping its agents here")
         owning = false
         contacted = false
         pendingClaim = null
         files.cacheLease(lease)
+        val given = files.release(lease.gen)
+        Log.info("sync: ${lease.host} has taken over ${root.fileName}; stopping the ${given.size} tab(s) here it may have taken")
         update {
             it.copy(
                 role = SyncRole.Viewer, lease = lease, age = reply.age, checked = Instant.now(),
                 error = null, takenOverBy = lease.host.ifEmpty { "another machine" }, pending = false,
             )
         }
-        stop()
+        stop(given.map { it.sessionId }.toSet())
         fetch(reply)
+        reclaim()
         showFetched(reply)
     }
 
@@ -371,9 +432,11 @@ internal class ProjectSync(
         owning = false
         contacted = false
         shown?.let(files::cacheLease)
+        // Before the role is known to the UI, which restores this machine's tabs once it is.
+        files.pruneReleased()
         update { it.copy(role = SyncRole.Viewer, lease = shown, age = reply.age, checked = Instant.now(), error = null) }
-        stop()
         if (reply.lease != null) fetch(reply)
+        reclaim()
         showFetched(reply, shown)
     }
 
@@ -394,6 +457,7 @@ internal class ProjectSync(
         lease?.let(files::cacheLease)
         update { it.copy(lease = lease ?: it.lease, age = reply.age, checked = Instant.now(), error = null) }
         fetch(reply)
+        reclaim()
         showFetched(reply)
     }
 
@@ -446,7 +510,8 @@ internal class ProjectSync(
             // claim is made when the remote answers. Another machine claiming first wins.
             Log.warn("sync: taking over ${root.fileName} without reaching $target: ${e.message}")
             pendingClaim = cached?.gen ?: 0
-            val placed = if (cached != null && files.pulledSeat() == cached.seat) files.place(onto) else null
+            // The claim, when the remote answers, is for the generation after the one last seen.
+            val placed = if (cached != null && files.pulledSeat() == cached.seat) takeIn(onto, cached.gen + 1, cached.seat) else null
             owning = true
             update { it.copy(role = SyncRole.Owner, error = e.message, takenOverBy = null, pending = true, rows = emptyList()) }
             report(placed, null)
@@ -472,10 +537,33 @@ internal class ProjectSync(
                 problem = "Took over with the tabs last fetched: ${e.message}"
             }
         }
-        val placed = if (old != null && files.pulledSeat() == old.seat) files.place(onto) else null
+        val placed = when {
+            old == null -> null
+            files.pulledSeat() == old.seat -> takeIn(onto, now.gen, old.seat)
+            else -> {
+                // Nothing fetched from the holder: it took none of this machine's, nor this machine any of its.
+                files.noteTook(now.gen, old.seat, emptyList())
+                addSessions(files.reclaimReleasedBesides(emptySet()))
+                null
+            }
+        }
         Log.info("sync: took over ${root.fileName} from ${old?.host ?: "nobody"}")
         becomeOwner(now, reply.copy(pushed = false))
         report(placed, problem)
+    }
+
+    /**
+     * Puts the fetched tabs in place beside this machine's own and starts them, with any this machine
+     * gave up that the holder no longer has, and notes the ones taken from [from] in generation [gen]
+     * for it to read: the rest it keeps running as its own.
+     */
+    private fun takeIn(onto: Map<String, String>, gen: Long, from: String): SyncFiles.Placed {
+        val back = files.reclaimReleasedBesides(files.viewedRows().map { it.sessionId }.toSet())
+        val placed = files.place(onto)
+        files.noteTook(gen, from, placed.tabs.map { it.sessionId })
+        val started = back.filter { b -> placed.tabs.none { it.sessionId == b.sessionId } } + placed.tabs
+        if (started.isNotEmpty()) addSessions(started)
+        return placed
     }
 
     /** Says, in [SyncView.notice], what a takeover did not bring across. */
@@ -485,7 +573,7 @@ internal class ProjectSync(
         }
         val said = buildList {
             problem?.let(::add)
-            if (placed != null && placed.dropped > 0) add("Left behind: " + placed.reasons.joinToString("; "))
+            if (placed != null && placed.dropped > 0) add("Left running on the other machine: " + placed.reasons.joinToString("; "))
             if (placed != null && placed.failed > 0) add("${placed.failed} file(s) could not be put in place (see the log)")
         }
         update { it.copy(notice = said.joinToString(". ").ifEmpty { null }) }
@@ -545,9 +633,12 @@ internal object ProjectSyncStore {
     @Synchronized
     fun peek(root: Path): SyncLookup? = byRoot[norm(root)]?.let { SyncLookup(it.sync) }
 
-    /** Whether [root]'s agents may run and its tabs be saved: always, for a project that is not synced. */
+    /**
+     * Whether it is known which machine holds [root]'s tabs, so the tabs open here are this machine's
+     * to restore, save and move: always, for a project that is not synced.
+     */
     @Synchronized
-    fun owning(root: Path): Boolean = byRoot[norm(root)]?.sync?.owning ?: true
+    fun settled(root: Path): Boolean = byRoot[norm(root)]?.sync?.settled ?: true
 
     /**
      * The user has set, changed or turned off the remote, or chosen which repositories use it: each
@@ -620,7 +711,15 @@ internal object ProjectSyncStore {
             target = remote.target,
             head = head,
             dirty = dirty::get,
-            stopSessions = { AgentSessionStore.byRoot().firstOrNull { it.first == root }?.third?.disposeAll() },
+            stopSessions = { ids ->
+                AgentSessionStore.byRoot().firstOrNull { it.first == root }?.third?.let { tabs -> ids.forEach(tabs::close) }
+            },
+            addSessions = { rows ->
+                val accounts = Accounts.load().accounts
+                SwingUtilities.invokeLater {
+                    AgentSessionStore.byRoot().firstOrNull { it.first == root }?.third?.addRestored(rows, root.toFile(), accounts)
+                }
+            },
         )
     }
 

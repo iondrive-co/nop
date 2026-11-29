@@ -27,6 +27,10 @@ object Handoff {
     internal fun write(log: EventLog, at: Path): Written =
         write(log.file, at) { scan -> log.readEvents { it.forEach(scan) } }
 
+    /** Builds the handoff from the log at [file], only read: a tab that came from another machine. */
+    internal fun writeFromFile(file: Path, at: Path): Written =
+        write(file, at) { scan -> EventLog.readEvents(file) { it.forEach(scan) } }
+
     @Suppress("UNUSED_PARAMETER")
     fun write(
         sessionId: String,
@@ -91,8 +95,11 @@ object Handoff {
      * One past the highest that is already there, rather than one past how many there are:
      * deleting an earlier handoff must not make the next one land on a later one's name.
      */
-    fun nextPath(sessionId: String): Path {
-        val dir = Accounts.dataRoot().resolve("handoffs").resolve(sessionId)
+    fun nextPath(sessionId: String): Path = nextPath(sessionId, Accounts.dataRoot())
+
+    /** [nextPath] under the data folder [dataRoot]. */
+    internal fun nextPath(sessionId: String, dataRoot: Path): Path {
+        val dir = dataRoot.resolve("handoffs").resolve(sessionId)
         val highest = runCatching {
             Files.list(dir).use { stream ->
                 stream.mapToInt { file ->

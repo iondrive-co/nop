@@ -27,7 +27,6 @@ import java.nio.file.attribute.PosixFilePermission
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -645,8 +644,11 @@ class ProjectSyncTest {
         write(m.log("s1"), m.started())
 
         assertEquals(setOf("anthropic/claude-gamma", "openai/codex-bravo"), m.files.unmatchedAccounts().keys)
-        assertEquals(listOf("claude-alpha"), m.files.accountsFor(tab("s2", account = "claude-gamma")))
-        assertEquals(emptyList<String>(), m.files.accountsFor(tab("s3", account = "codex-bravo", provider = "openai")))
+        // Any local account can carry a tab on, one of its own kind first; none is chosen unless asked.
+        m.accounts = listOf(m.codex, m.claude)
+        assertEquals(listOf("claude-alpha", "codex-bravo"), m.files.accountsFor(tab("s2", account = "claude-gamma")).map { it.name })
+        m.accounts = listOf(m.claude)
+        assertEquals(listOf("claude-alpha"), m.files.accountsFor(tab("s3", account = "codex-bravo", provider = "openai")).map { it.name })
 
         val placed = m.files.place(now = Instant.parse("2026-01-02T03:04:05Z"))
         assertEquals(1, placed.rows)
@@ -668,16 +670,38 @@ class ProjectSyncTest {
     @Test
     fun `a tab of an account this machine lacks runs only on the account chosen for it`(@TempDir tmp: Path) {
         val m = Machine(tmp.resolve("b"))
-        fetched(tmp, m, listOf(tab("s2", account = "claude-gamma", native = "c2"), tab("s3", account = "codex-charlie", provider = "openai", native = "r3")))
+        fetched(tmp, m, listOf(
+            tab("s2", account = "claude-gamma", native = "c2"),
+            tab("s3", account = "codex-charlie", provider = "openai", native = "r3"),
+            tab("s4", account = "codex-delta", provider = "openai", native = "r4"),
+        ))
         write(m.files.inDir.resolve("native/s2/claude/c2.jsonl"), "{\"type\":\"user\"}\n")
+        write(
+            m.files.inDir.resolve("logs/s3.jsonl"),
+            m.started() + runStarted("openai", "codex-charlie", "r3", "codex") +
+                "{\"type\":\"user_message\",\"text\":\"Add the refund button to the order page\",\"at\":3}\n",
+        )
+        write(m.files.inDir.resolve("native/s3/codex/2026/11/20/rollout-2026-11-20T10-00-00-r3.jsonl"), "{\"type\":\"codex\"}\n")
+        Settings.saveOpenAgents(m.root, listOf(tab("local1", native = "c-local")))
 
-        // A choice of another kind of account is no choice.
+        // Another kind of account carries on from a brief of the log; nothing chosen stays behind.
         val placed = m.files.place(mapOf("anthropic/claude-gamma" to "claude-alpha", "openai/codex-charlie" to "claude-alpha"))
-        assertEquals(1, placed.rows)
+        assertEquals(2, placed.rows)
         assertEquals(1, placed.dropped)
         val tabs = Settings.loadOpenAgents(m.root)
-        assertEquals(listOf("s2" to "claude-alpha"), tabs.map { it.sessionId to it.account })
+        assertEquals(listOf("local1", "s2", "s3"), tabs.map { it.sessionId })
+        assertEquals(listOf("s2", "s3"), placed.tabs.map { it.sessionId })
         assertEquals("{\"type\":\"user\"}\n", Files.readString(m.transcript("c2")))
+
+        val handed = tabs.single { it.sessionId == "s3" }
+        assertEquals("anthropic" to "claude-alpha", handed.provider to handed.account)
+        assertEquals("", handed.nativeSessionId)
+        assertEquals("", handed.authorizedModel)
+        val brief = m.data.resolve("handoffs/s3/handoff-1.md")
+        assertTrue(Files.isRegularFile(brief))
+        assertTrue("refund button" in Files.readString(brief))
+        assertTrue(handed.pendingStart!!.contains(brief.toAbsolutePath().toString()), handed.pendingStart)
+        assertFalse(Files.exists(m.codex.homePath.resolve(".codex")))
     }
 
     @Test
@@ -834,15 +858,10 @@ class ProjectSyncTest {
             write(a.log("s1"), "{\"type\":\"session_started\"}\n")
             write(a.transcript("c1"), "{\"type\":\"user\"}\n")
 
-            val stopsA = AtomicInteger()
-            val stopsB = AtomicInteger()
-            fun sync(m: Machine, seat: String, host: String, stops: AtomicInteger) = ProjectSync(
-                root = m.root, link = SyncLink(remote), key = key, seat = seat, host = host, files = m.files,
-                target = remote.target, head = { "abc123" }, dirty = { false }, stopSessions = { stops.incrementAndGet() },
-                post = { it() }, interval = 250.milliseconds,
-            )
-            val syncA = sync(a, seatA, "alpha-box", stopsA)
-            val syncB = sync(b, seatB, "bravo-box", stopsB)
+            val tabsA = Tabs()
+            val tabsB = Tabs()
+            val syncA = syncOf(a, remote, seatA, "alpha-box", tabsA)
+            val syncB = syncOf(b, remote, seatB, "bravo-box", tabsB)
             try {
                 syncA.start()
                 waitFor("the first machine to send its tabs") {
@@ -850,14 +869,15 @@ class ProjectSyncTest {
                 }
                 assertTrue(syncA.owning)
                 assertEquals(SyncRole.Owner, syncA.view.role)
-                assertEquals(0, stopsA.get())
+                assertTrue(tabsA.stopped.isEmpty())
 
                 syncB.start()
                 waitFor("the second machine to show the first one's tabs") { syncB.view.rows.map { it.sessionId } == listOf("s1") }
                 assertFalse(syncB.owning)
                 assertEquals(SyncRole.Viewer, syncB.view.role)
                 assertEquals("alpha-box", syncB.view.lease?.host)
-                assertTrue(stopsB.get() >= 1)
+                assertTrue(syncB.settled)
+                assertTrue(tabsB.stopped.isEmpty())
                 assertEquals(Files.readString(a.log("s1")), Files.readString(b.files.viewedLog("s1")!!))
                 assertTrue(Settings.loadOpenAgents(b.root).isEmpty())
 
@@ -872,12 +892,16 @@ class ProjectSyncTest {
                 assertNull(syncB.view.error)
                 assertEquals(seatB, syncB.view.lease?.seat)
                 assertEquals(listOf("s1"), Settings.loadOpenAgents(b.root).map { it.sessionId })
+                assertEquals(listOf("s1"), tabsB.added)
                 assertEquals(Files.readString(a.log("s1")), Files.readString(b.log("s1")))
                 assertEquals("{\"type\":\"user\"}\n", Files.readString(b.transcript("c1")))
 
                 waitFor("the first machine to learn it was taken over") { !syncA.owning && syncA.view.takenOverBy == "bravo-box" }
                 assertEquals(SyncRole.Viewer, syncA.view.role)
-                assertEquals(1, stopsA.get())
+                assertEquals(listOf(setOf("s1")), tabsA.stopped)
+                waitFor("the first machine to read what the second one took") { a.files.releasedRows().isEmpty() }
+                assertTrue(tabsA.added.isEmpty())
+                assertTrue(Settings.loadOpenAgents(a.root).isEmpty())
                 waitFor("the first machine to show the second one's tabs") { syncA.view.rows.map { it.sessionId } == listOf("s1") }
                 assertEquals(seatB, a.files.pulledSeat())
                 assertTrue(syncB.owning)
@@ -887,6 +911,153 @@ class ProjectSyncTest {
             }
         }
     }
+
+    @Test
+    fun `a machine that is only viewing runs tabs of its own, which join the synced ones when it takes over`(@TempDir tmp: Path) {
+        FakeS3().use { store ->
+            val remote = remote(store)
+            val a = Machine(tmp.resolve("a"))
+            val b = Machine(tmp.resolve("b"))
+            Settings.saveOpenAgents(a.root, listOf(tab("s1", native = "c1")))
+            write(a.log("s1"), a.started())
+            write(a.transcript("c1"), "{\"type\":\"user\"}\n")
+            Settings.saveOpenAgents(b.root, listOf(tab("b1", native = "cb1")))
+            write(b.log("b1"), b.started())
+            val tabsA = Tabs()
+            val tabsB = Tabs()
+            val syncA = syncOf(a, remote, seatA, "alpha-box", tabsA)
+            val syncB = syncOf(b, remote, seatB, "bravo-box", tabsB)
+            try {
+                syncA.start()
+                waitFor("the first machine to send its tabs") { sent(store, seatA, "native/s1/claude/c1.jsonl") != null }
+                syncB.start()
+                waitFor("the second machine to show the first one's tabs") { syncB.view.rows.map { it.sessionId } == listOf("s1") }
+                assertEquals(SyncRole.Viewer, syncB.view.role)
+                assertTrue(syncB.settled)
+                assertEquals(listOf("b1"), Settings.loadOpenAgents(b.root).map { it.sessionId })
+                assertTrue(tabsB.stopped.isEmpty())
+                // A viewer's own tabs are sent nowhere.
+                Thread.sleep(600)
+                assertNull(manifest(store, seatB))
+
+                runBlocking { syncB.takeOver().join() }
+                assertTrue(syncB.owning)
+                assertEquals(listOf("b1", "s1"), Settings.loadOpenAgents(b.root).map { it.sessionId })
+                assertEquals(listOf("s1"), tabsB.added)
+                waitFor("the second machine to send both tabs") {
+                    sent(store, seatB, "agents")?.let { "b1\t" in it && "s1\t" in it } == true
+                }
+                val took = sent(store, seatB, "took")!!
+                assertTrue("from $seatA\n" in took && "tab s1\n" in took && "b1" !in took, took)
+
+                waitFor("the first machine to stop the tab it gave up") { tabsA.stopped.isNotEmpty() }
+                assertEquals(listOf(setOf("s1")), tabsA.stopped)
+                waitFor("the first machine to read what was taken") { a.files.releasedRows().isEmpty() }
+                assertTrue(tabsA.added.isEmpty())
+                waitFor("the first machine to show both tabs") { syncA.view.rows.map { it.sessionId } == listOf("b1", "s1") }
+            } finally {
+                syncA.finish(Instant.now().plusSeconds(10))
+                syncB.finish(Instant.now().plusSeconds(10))
+            }
+        }
+    }
+
+    @Test
+    fun `a tab the new holder did not take runs on where it was`(@TempDir tmp: Path) {
+        FakeS3().use { store ->
+            val remote = remote(store)
+            val a = Machine(tmp.resolve("a")).apply { accounts = listOf(claude, codex) }
+            val b = Machine(tmp.resolve("b"))
+            Settings.saveOpenAgents(a.root, listOf(tab("s1", native = "c1"), tab("s2", account = "codex-bravo", provider = "openai", native = "r2")))
+            write(a.log("s1"), a.started())
+            write(a.log("s2"), a.started())
+            val tabsA = Tabs()
+            val syncA = syncOf(a, remote, seatA, "alpha-box", tabsA)
+            val syncB = syncOf(b, remote, seatB, "bravo-box", Tabs())
+            try {
+                syncA.start()
+                waitFor("the first machine to send its tabs") { sent(store, seatA, "logs/s2.jsonl") != null }
+                syncB.start()
+                waitFor("the second machine to show both tabs") { syncB.view.rows.map { it.sessionId } == listOf("s1", "s2") }
+                assertEquals(mapOf("openai/codex-bravo" to "s2"), b.files.unmatchedAccounts().mapValues { it.value.sessionId })
+                assertEquals(listOf("claude-alpha"), b.files.accountsFor(b.files.viewedRows()[1]).map { it.name })
+
+                // No account chosen for the Codex tab: it stays where it runs.
+                runBlocking { syncB.takeOver().join() }
+                assertEquals(listOf("s1"), Settings.loadOpenAgents(b.root).map { it.sessionId })
+                assertTrue(syncB.view.notice!!.startsWith("Left running on the other machine"), syncB.view.notice)
+
+                waitFor("the first machine to stop what it last sent") { tabsA.stopped.isNotEmpty() }
+                assertEquals(listOf(setOf("s1", "s2")), tabsA.stopped)
+                waitFor("the first machine to start again the tab not taken") { tabsA.added == listOf("s2") }
+                assertEquals(listOf("s2"), Settings.loadOpenAgents(a.root).map { it.sessionId })
+                assertTrue(a.files.releasedRows().isEmpty())
+            } finally {
+                syncA.finish(Instant.now().plusSeconds(10))
+                syncB.finish(Instant.now().plusSeconds(10))
+            }
+        }
+    }
+
+    @Test
+    fun `a machine taken over while nop was not running there gives up only the tabs it had sent`(@TempDir tmp: Path) {
+        FakeS3().use { store ->
+            val remote = remote(store)
+            val a = Machine(tmp.resolve("a"))
+            val b = Machine(tmp.resolve("b"))
+            Settings.saveOpenAgents(a.root, listOf(tab("s1", native = "c1")))
+            write(a.log("s1"), a.started())
+            val first = syncOf(a, remote, seatA, "alpha-box", Tabs())
+            first.start()
+            waitFor("the first machine to send its tabs") { sent(store, seatA, "logs/s1.jsonl") != null }
+            first.finish(Instant.now().plusSeconds(10))
+            // Open after the last copy went out, so the other machine cannot have it.
+            Settings.saveOpenAgents(a.root, listOf(tab("s1", native = "c1"), tab("a2", native = "c2")))
+
+            val syncB = syncOf(b, remote, seatB, "bravo-box", Tabs())
+            val tabsA = Tabs()
+            val again = syncOf(a, remote, seatA, "alpha-box", tabsA)
+            try {
+                syncB.start()
+                waitFor("the second machine to show the first one's tabs") { syncB.view.rows.map { it.sessionId } == listOf("s1") }
+                runBlocking { syncB.takeOver().join() }
+                assertTrue(syncB.owning)
+
+                again.start()
+                waitFor("the first machine to learn where it stands") { again.settled }
+                assertEquals(SyncRole.Viewer, again.view.role)
+                assertEquals(listOf("a2"), Settings.loadOpenAgents(a.root).map { it.sessionId })
+                assertTrue(tabsA.stopped.isEmpty())
+                waitFor("the first machine to read what was taken") { a.files.releasedRows().isEmpty() }
+                assertTrue(tabsA.added.isEmpty())
+                assertEquals(listOf("a2"), Settings.loadOpenAgents(a.root).map { it.sessionId })
+            } finally {
+                again.finish(Instant.now().plusSeconds(10))
+                syncB.finish(Instant.now().plusSeconds(10))
+            }
+        }
+    }
+
+    /** What a [ProjectSync] had the UI do: the tabs it stopped, and the ones it started. */
+    private class Tabs {
+        val stopped = java.util.concurrent.CopyOnWriteArrayList<Set<String>>()
+        val added = java.util.concurrent.CopyOnWriteArrayList<String>()
+    }
+
+    /**
+     * A sync of [m]'s project, whose stopped tabs leave its tab file as closing them leaves the
+     * strip, which nop then saves.
+     */
+    private fun syncOf(m: Machine, remote: SyncRemote, seat: String, host: String, tabs: Tabs) = ProjectSync(
+        root = m.root, link = SyncLink(remote), key = key, seat = seat, host = host, files = m.files,
+        target = remote.target, head = { "abc123" }, dirty = { false },
+        stopSessions = { ids ->
+            tabs.stopped += ids
+            Settings.saveOpenAgents(m.root, Settings.loadOpenAgents(m.root).filterNot { it.sessionId in ids })
+        },
+        addSessions = { rows -> tabs.added += rows.map { it.sessionId } },
+        post = { it() }, interval = 250.milliseconds,
+    )
 
     @Test
     fun `a sync that is abandoned sends nothing more`(@TempDir tmp: Path) {
