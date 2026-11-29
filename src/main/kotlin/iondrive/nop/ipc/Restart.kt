@@ -85,10 +85,18 @@ object Restart {
      * This nop's environment as the successor gets it. The agent markers are gone whatever this nop
      * was started with, so the successor never takes itself for an agent's launch. So is the
      * variable jpackage's launcher set for this process: inherited, it turns the next launcher's
-     * start into a bare `java` that prints its usage and exits.
+     * start into a bare `java` that prints its usage and exits. And so are the ones macOS's Java
+     * launcher keys by this process's pid (`JAVA_STARTED_ON_FIRST_THREAD_<pid>` and the like): an
+     * exec keeps the pid, and AWT reading the old one would take the next nop for an app embedding
+     * Java on its main thread.
      */
     internal fun successorEnvironment(own: Map<String, String>): Map<String, String> =
-        InheritedEnvironment.of(own).apply { remove("_JPACKAGE_LAUNCHER") }
+        InheritedEnvironment.of(own).apply {
+            remove("_JPACKAGE_LAUNCHER")
+            keys.removeAll { PID_KEYED.matches(it) }
+        }
+
+    private val PID_KEYED = Regex("(JAVA_MAIN_CLASS|JAVA_STARTED_ON_FIRST_THREAD|APP_NAME|APP_ICON)_[0-9]+")
 
     private const val WAIT_THEN_EXEC =
         "i=0; while kill -0 \"$2\" 2>/dev/null && [ \"\$i\" -lt 600 ]; do sleep 0.1; i=\$((i + 1)); done; exec \"$1\""

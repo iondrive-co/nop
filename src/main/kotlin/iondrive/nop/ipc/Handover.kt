@@ -40,12 +40,12 @@ import java.nio.file.Path
 object Handover {
 
     /**
-     * Whether this system can restart nop in place. The exec, `/proc` and the terminal ioctls it
-     * relies on are Linux's, and [Posix] maps them for a 64-bit libc; anywhere else a restart starts
-     * the next nop the ordinary way and every terminal ends with this one.
+     * Whether this system can restart nop in place: Linux or macOS, 64-bit, which is what [Posix]
+     * maps the exec, the descriptor listing and the terminal ioctls for. Anywhere else a restart
+     * starts the next nop the ordinary way and every terminal ends with this one.
      */
-    val supported: Boolean =
-        System.getProperty("os.name").orEmpty().startsWith("Linux") && System.getProperty("os.arch").orEmpty().contains("64")
+    val supported: Boolean = System.getProperty("os.name").orEmpty().let { it.startsWith("Linux") || it.startsWith("Mac") } &&
+        System.getProperty("os.arch").orEmpty().contains("64")
 
     /** One terminal's program, as written down. [replay] names its file in [dir]. */
     @Serializable

@@ -22,7 +22,7 @@ import java.time.Duration
  * between the two is not here — a test cannot replace its own JVM — but everything either side of it
  * is: a real PTY child is written down, taken up again from the manifest, and still answers.
  */
-@EnabledOnOs(OS.LINUX)
+@EnabledOnOs(OS.LINUX, OS.MAC)
 class HandoverTest {
 
     private fun child(script: String): UnixPtyProcess = PtyProcessBuilder()

@@ -40,9 +40,13 @@ class RestartTest {
             "CODEX_THREAD_ID" to "t",
             "ANTIGRAVITY_CONVERSATION_ID" to "c",
             "NOP_AGENT_SESSION" to "tab",
+            "JAVA_MAIN_CLASS_4242" to "iondrive.nop.MainKt",
+            "JAVA_STARTED_ON_FIRST_THREAD_4242" to "1",
+            "APP_NAME_4242" to "nop",
+            "JAVA_HOME" to "/jdk",
         )
 
-        assertEquals(mapOf("PATH" to "/usr/bin", "DISPLAY" to ":0"), Restart.successorEnvironment(own))
+        assertEquals(mapOf("PATH" to "/usr/bin", "DISPLAY" to ":0", "JAVA_HOME" to "/jdk"), Restart.successorEnvironment(own))
     }
 
     @Test

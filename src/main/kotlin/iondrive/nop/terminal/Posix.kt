@@ -13,19 +13,22 @@ import java.nio.file.Path
  * nor pty4j exposes: reading and writing a PTY master nop did not open itself, reaping a child it did
  * not start, and replacing the running program with another while keeping chosen descriptors open.
  *
- * Linux only, and only 64-bit: `size_t` is mapped as a Kotlin `Long`. That is every machine nop's
- * handover runs on; anything else never gets as far as calling these (see [Handover][iondrive.nop.ipc.Handover]).
- * The exception is [keepOnlyAcrossExec] and [exec], which a starting nop also uses on macOS to hand over
- * to a newer version of itself, and [swap], which is macOS's own.
+ * Linux and macOS, and only 64-bit: `size_t` is mapped as a Kotlin `Long`. That is every machine
+ * nop's handover runs on; anything else never gets as far as calling these (see
+ * [Handover][iondrive.nop.ipc.Handover]). The two differ in a few numbers (the ioctls, `EAGAIN`,
+ * `SIG_SETMASK`) and in macOS having no `/proc`, which is answered from `/dev/fd`, `ProcessHandle` and
+ * `TIOCPTYGNAME` there instead. [swap] is macOS's own.
  */
 internal object Posix {
     private interface C : Library {
         fun read(fd: Int, buf: ByteArray, count: Long): Long
         fun write(fd: Int, buf: ByteArray, count: Long): Long
         fun close(fd: Int): Int
-        fun fcntl(fd: Int, cmd: Int, arg: Int): Int
+        // fcntl and ioctl are variadic, and Apple silicon passes a variadic argument on the stack
+        // rather than in a register: declared with a fixed third argument, they read garbage there.
+        fun fcntl(fd: Int, cmd: Int, vararg arg: Any): Int
         fun poll(fds: Pointer, nfds: Long, timeout: Int): Int
-        fun ioctl(fd: Int, request: NativeLong, arg: Pointer): Int
+        fun ioctl(fd: Int, request: NativeLong, vararg arg: Any): Int
         fun waitpid(pid: Int, status: IntArray, options: Int): Int
         fun kill(pid: Int, sig: Int): Int
         fun close_range(first: Int, last: Int, flags: Int): Int
@@ -37,9 +40,11 @@ internal object Posix {
 
     private val c: C by lazy { Native.load("c", C::class.java) }
 
+    private val MAC = System.getProperty("os.name").orEmpty().startsWith("Mac")
+
     const val EINTR = 4
     const val EIO = 5
-    const val EAGAIN = 11
+    val EAGAIN = if (MAC) 35 else 11
     const val ECHILD = 10
 
     const val SIGHUP = 1
@@ -50,14 +55,15 @@ internal object Posix {
     private const val F_SETFD = 2
     private const val FD_CLOEXEC = 1
     private const val CLOSE_RANGE_CLOEXEC = 4
-    private val MAC = System.getProperty("os.name").orEmpty().startsWith("Mac")
     private val SIG_SETMASK = if (MAC) 3 else 2
     private const val RENAME_SWAP = 0x2
     private const val POLLIN: Short = 0x001
     private const val POLLERR: Short = 0x008
     private const val POLLHUP: Short = 0x010
-    private const val TIOCGWINSZ = 0x5413L
-    private const val TIOCSWINSZ = 0x5414L
+    private val TIOCGWINSZ = if (MAC) 0x40087468L else 0x5413L
+    private val TIOCSWINSZ = if (MAC) 0x80087467L else 0x5414L
+    /** macOS: the slave's name, which only a PTY master answers. */
+    private const val TIOCPTYGNAME = 0x40807453L
 
     /** The errno of the last call on this thread. */
     fun errno(): Int = Native.getLastError()
@@ -160,12 +166,7 @@ internal object Posix {
         val ranged = runCatching { c.close_range(3, -1, CLOSE_RANGE_CLOEXEC) == 0 }.getOrDefault(false)
         if (!ranged) {
             // A kernel or libc without close_range, or macOS: mark them one at a time instead.
-            val open = listOf("/proc/self/fd", "/dev/fd").firstNotNullOfOrNull { dir ->
-                runCatching {
-                    Files.list(Path.of(dir)).use { s -> s.toList().mapNotNull { it.fileName.toString().toIntOrNull() } }
-                }.getOrNull()
-            }.orEmpty()
-            for (fd in open) if (fd >= 3) c.fcntl(fd, F_SETFD, FD_CLOEXEC)
+            for (fd in openFds()) if (fd >= 3) c.fcntl(fd, F_SETFD, FD_CLOEXEC)
         }
         for (fd in keep) c.fcntl(fd, F_SETFD, 0)
     }
@@ -192,8 +193,17 @@ internal object Posix {
     fun swap(a: String, b: String): Boolean =
         MAC && runCatching { c.renamex_np(a, b, RENAME_SWAP) == 0 }.getOrDefault(false)
 
-    /** The parent pid of [pid], from `/proc`, or null when it cannot be read. */
-    fun parentOf(pid: Long): Long? = runCatching {
+    /** Every descriptor open in this process, from `/proc/self/fd`, or `/dev/fd` where there is no `/proc`. */
+    private fun openFds(): List<Int> = listOf("/proc/self/fd", "/dev/fd").firstNotNullOfOrNull { dir ->
+        runCatching {
+            Files.list(Path.of(dir)).use { s -> s.toList().mapNotNull { it.fileName.toString().toIntOrNull() } }
+        }.getOrNull()
+    }.orEmpty()
+
+    /** The parent pid of [pid], from `/proc` (`ProcessHandle` on macOS), or null when it cannot be read. */
+    fun parentOf(pid: Long): Long? = if (MAC) {
+        ProcessHandle.of(pid).flatMap { it.parent() }.map { it.pid() }.orElse(null)
+    } else runCatching {
         // The command name is in parentheses and may itself hold spaces or parentheses, so the fields
         // are counted from the last closing one.
         val stat = Files.readString(Path.of("/proc/$pid/stat"))
@@ -201,14 +211,20 @@ internal object Posix {
     }.getOrNull()
 
     /** The PTY masters open in this process, by descriptor. */
-    fun openMasters(): List<Int> = runCatching {
-        Files.list(Path.of("/proc/self/fd")).use { s -> s.toList().mapNotNull { it.fileName.toString().toIntOrNull() } }
-            .filter { isMaster(it) }
-    }.getOrDefault(emptyList())
+    fun openMasters(): List<Int> = openFds().filter { isMaster(it) }
 
     /** Whether [fd] is a PTY master. */
-    fun isMaster(fd: Int): Boolean = describe(fd).let { it == "/dev/ptmx" || it == "/dev/pts/ptmx" }
+    fun isMaster(fd: Int): Boolean =
+        if (MAC) slaveName(fd) != null else describe(fd).let { it == "/dev/ptmx" || it == "/dev/pts/ptmx" }
 
-    /** What [fd] in this process refers to, from `/proc/self/fd`. */
-    fun describe(fd: Int): String? = runCatching { Files.readSymbolicLink(Path.of("/proc/self/fd/$fd")).toString() }.getOrNull()
+    /** macOS: the slave of the PTY master [fd], or null when [fd] is not one. */
+    private fun slaveName(fd: Int): String? = runCatching {
+        val name = Memory(128).apply { clear() }
+        if (c.ioctl(fd, NativeLong(TIOCPTYGNAME), name) == 0) name.getString(0) else null
+    }.getOrNull()
+
+    /** What [fd] in this process refers to, for the log: its `/proc/self/fd` link, or on macOS a master's slave. */
+    fun describe(fd: Int): String? =
+        if (MAC) slaveName(fd)?.let { "the PTY master of $it" } ?: "not a PTY master"
+        else runCatching { Files.readSymbolicLink(Path.of("/proc/self/fd/$fd")).toString() }.getOrNull()
 }

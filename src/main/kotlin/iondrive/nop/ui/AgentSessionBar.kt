@@ -18,6 +18,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.Canvas
@@ -129,39 +132,54 @@ fun AgentSessionBar(
             // a session nop ran under one account is not in the store a bare `claude` reads — and
             // nothing nop does to its own state changes where that CLI looks. See
             // [AgentSession.resumeCommand].
-            session.resumeCommand()?.let { command ->
-                Text(
-                    if (copied) "Copied" else "Copy resume command",
-                    color = AgentMuted,
-                    modifier = Modifier.clickable {
-                        Toolkit.getDefaultToolkit().systemClipboard
-                            .setContents(StringSelection(command), null)
-                        copied = true
-                    },
-                )
-            }
-            Tooltip(tooltip = { Text("Select an area of the screen to show the agent (Ctrl+Shift+S)") }) {
-                Text(
-                    "Snip area",
-                    color = AgentMuted,
-                    modifier = Modifier.clickable { session.session.snipArea() },
-                )
-            }
-            Tooltip(tooltip = { Text("Read a snapshot of prompts and replies, without tools or thinking") }) {
-                CheckboxRow(
-                    text = "Summary",
-                    checked = session.summary.shown,
-                    onCheckedChange = { session.summary.toggle() },
-                )
-            }
-            if (handoverAccounts.isNotEmpty()) {
-                Row(
-                    modifier = Modifier.clickable { expanded = !expanded },
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Hand over", color = AgentMuted)
-                    Canvas(Modifier.size(9.dp)) { drawDisclosure(tint, collapsed = !expanded) }
+            // The actions keep to one line whatever the width: in a narrow window the ones used least
+            // give way (see [actionsDropOrder]) rather than each being squeezed into a column of
+            // letters that makes the whole bar tall.
+            val resume = session.resumeCommand()
+            val showHandover = handoverAccounts.isNotEmpty()
+            val slots = listOfNotNull(
+                Action.Resume.takeIf { resume != null },
+                Action.Snip,
+                Action.Summary,
+                Action.HandOver.takeIf { showHandover },
+            )
+            OneLineActions(spacing = 8.dp, dropOrder = slots.sortedBy { it.dropRank }.map { slots.indexOf(it) }) {
+                for (slot in slots) when (slot) {
+                    Action.Resume -> Text(
+                        if (copied) "Copied" else "Copy resume command",
+                        color = AgentMuted,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.clickable {
+                            Toolkit.getDefaultToolkit().systemClipboard
+                                .setContents(StringSelection(resume), null)
+                            copied = true
+                        },
+                    )
+                    Action.Snip -> Tooltip(tooltip = { Text("Select an area of the screen to show the agent (Ctrl+Shift+S)") }) {
+                        Text(
+                            "Snip area",
+                            color = AgentMuted,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.clickable { session.session.snipArea() },
+                        )
+                    }
+                    Action.Summary -> Tooltip(tooltip = { Text("Read a snapshot of prompts and replies, without tools or thinking") }) {
+                        CheckboxRow(
+                            text = "Summary",
+                            checked = session.summary.shown,
+                            onCheckedChange = { session.summary.toggle() },
+                        )
+                    }
+                    Action.HandOver -> Row(
+                        modifier = Modifier.clickable { expanded = !expanded },
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Hand over", color = AgentMuted, maxLines = 1, softWrap = false)
+                        Canvas(Modifier.size(9.dp)) { drawDisclosure(tint, collapsed = !expanded) }
+                    }
                 }
             }
         }
@@ -260,6 +278,42 @@ fun AgentSessionBar(
                 )
             }
             Box(modifier = Modifier.padding(bottom = 2.dp))
+        }
+    }
+}
+
+/** The actions at the end of the session bar. [dropRank]: the lower, the sooner it gives way to a narrow window. */
+private enum class Action(val dropRank: Int) {
+    Resume(0),
+    Snip(1),
+    Summary(2),
+    HandOver(3),
+}
+
+/**
+ * [content]'s items side by side on one line, each at its natural width. When they do not all fit
+ * the width there is, items are left out in [dropOrder] (indices into [content]'s items) until the
+ * rest do — never squeezed, so the line is never taller than its tallest item. Takes only the width
+ * the items it shows need, leaving the rest of a [Row] to whatever is weighted there.
+ */
+@Composable
+internal fun OneLineActions(spacing: Dp, dropOrder: List<Int>, content: @Composable () -> Unit) {
+    Layout(content = content) { measurables, constraints ->
+        val gap = spacing.roundToPx()
+        val placeables = measurables.map { it.measure(Constraints(maxHeight = constraints.maxHeight)) }
+        val shown = BooleanArray(placeables.size) { true }
+        fun width() = placeables.indices.filter { shown[it] }
+            .let { idx -> idx.sumOf { placeables[it].width } + gap * (idx.size - 1).coerceAtLeast(0) }
+        val drops = dropOrder.filter { it in placeables.indices }.iterator()
+        while (width() > constraints.maxWidth && drops.hasNext()) shown[drops.next()] = false
+        val w = width().coerceIn(constraints.minWidth, constraints.maxWidth)
+        val h = placeables.indices.filter { shown[it] }.maxOfOrNull { placeables[it].height } ?: 0
+        layout(w, h.coerceIn(constraints.minHeight, constraints.maxHeight)) {
+            var x = 0
+            for (i in placeables.indices) if (shown[i]) {
+                placeables[i].placeRelative(x, (h - placeables[i].height) / 2)
+                x += placeables[i].width + gap
+            }
         }
     }
 }
