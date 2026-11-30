@@ -119,7 +119,7 @@ class SpawnTest {
         val command = Spawn.command(claude(model = DEFAULT_CHOICE, reasoning = DEFAULT_CHOICE), projectDir)
 
         assertFalse("--model" in command.argv)
-        assertFalse("MAX_THINKING_TOKENS" in command.env)
+        assertFalse("--effort" in command.argv)
     }
 
     @Test
@@ -127,7 +127,21 @@ class SpawnTest {
         val command = Spawn.command(claude(model = "claude-opus-5", reasoning = "high"), projectDir)
 
         assertEquals("claude-opus-5", command.argv.after("--model"))
-        assertEquals("21000", command.env["MAX_THINKING_TOKENS"])
+        assertEquals("high", command.argv.after("--effort"))
+    }
+
+    @Test
+    fun `a handover to Opus 5 point 5 requests xhigh effort on its first turn`() {
+        val seed = "Continue the handed-over task."
+        for (reasoning in listOf("xHigh", "xhigh")) {
+            val command = Spawn.command(claude(model = "claude-opus-5-5", reasoning = reasoning), projectDir, seed = seed)
+
+            assertEquals("claude-opus-5-5", command.argv.after("--model"))
+            assertEquals("xhigh", command.argv.after("--effort"))
+            assertEquals(listOf("--", seed), command.argv.takeLast(2))
+            assertTrue(command.argv.indexOf("--effort") < command.argv.indexOf("--"))
+            assertFalse("MAX_THINKING_TOKENS" in command.env)
+        }
     }
 
     /**

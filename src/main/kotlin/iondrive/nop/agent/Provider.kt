@@ -41,10 +41,8 @@ enum class Provider(
     val usesClaude: Boolean get() = this == Anthropic || this == Local
 
     /**
-     * Reasoning levels this provider's CLI accepts. Claude's map onto extended-thinking token
-     * budgets ([CLAUDE_THINKING_BUDGETS]); Codex's are the values its `model_reasoning_effort`
-     * config key takes; Antigravity's are what `agy --effort` accepts. All are offered alongside
-     * [DEFAULT_CHOICE], which omits the setting.
+     * Reasoning choices for this provider. Claude Code and Antigravity take `--effort`;
+     * Codex takes the `model_reasoning_effort` config key. [DEFAULT_CHOICE] omits the setting.
      *
      * Antigravity's is the one that is not independent of the model: its model ids name an effort
      * themselves, so this only reaches the CLI for an account left on the default model. See
@@ -52,7 +50,7 @@ enum class Provider(
      */
     val reasoningLevels: List<String>
         get() = when (this) {
-            Anthropic -> CLAUDE_THINKING_BUDGETS.keys.toList()
+            Anthropic -> listOf("low", "medium", "high", "xHigh", "Max", "Ultracode")
             OpenAI -> listOf("minimal", "low", "medium", "high", "xhigh")
             Antigravity -> listOf("low", "medium", "high")
             Local -> emptyList()
@@ -97,17 +95,3 @@ enum class Provider(
  * the CLI's own default applies. Stored as null, shown as this.
  */
 const val DEFAULT_CHOICE: String = "default"
-
-/**
- * Claude Code's extended-thinking budgets keyed by reasoning level, ordered least to most. Set
- * through the `MAX_THINKING_TOKENS` environment variable the CLI reads. 31999 is the CLI's own
- * cap, so the top tiers converge on it.
- */
-val CLAUDE_THINKING_BUDGETS: Map<String, Int> = linkedMapOf(
-    "low" to 4000,
-    "medium" to 10000,
-    "high" to 21000,
-    "xHigh" to 28000,
-    "Max" to 31999,
-    "Ultracode" to 31999,
-)

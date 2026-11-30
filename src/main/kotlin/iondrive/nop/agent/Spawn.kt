@@ -50,8 +50,10 @@ object Spawn {
 
     private fun claude(account: Account, projectDir: File, seed: String?, resumeId: String?, mcp: McpServers.Launch): AgentCommand {
         val argv = mutableListOf(CliTools.resolve(Provider.Anthropic), "--permission-mode", "bypassPermissions")
-        if (account.provider != Provider.Local) {
+        if (account.provider == Provider.Anthropic) {
             account.model?.takeIf { it != DEFAULT_CHOICE }?.let { argv += listOf("--model", it) }
+            Provider.Anthropic.reasoningLevels.firstOrNull { it.equals(account.reasoning, ignoreCase = true) }
+                ?.let { argv += listOf("--effort", it.lowercase()) }
         }
 
         // A fresh run gets an id nop chooses, because knowing it before the CLI starts is what lets
@@ -76,9 +78,6 @@ object Spawn {
         seed?.takeIf { it.isNotBlank() }?.let { argv += listOf("--", it) }
 
         val env = mutableMapOf("CLAUDE_CONFIG_DIR" to account.home)
-        if (account.provider != Provider.Local) {
-            CLAUDE_THINKING_BUDGETS[account.reasoning]?.let { env["MAX_THINKING_TOKENS"] = it.toString() }
-        }
         // The classic renderer, which prints the conversation into the terminal's scrollback, where nop
         // can mark the user's messages and scroll to them. The fullscreen one keeps the conversation
         // inside the CLI, on the alternate screen, scrolled by the CLI itself. This beats a fullscreen
