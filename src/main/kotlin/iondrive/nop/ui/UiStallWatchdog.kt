@@ -1,95 +1,114 @@
 package iondrive.nop.ui
 
-import iondrive.nop.Log
+import java.lang.management.ManagementFactory
 import javax.swing.SwingUtilities
 import kotlin.concurrent.thread
 
 /**
- * Notices when the UI thread stops answering, and writes down where it is stuck.
- *
- * Every window nop has draws on the one AWT thread, so anything slow on it — a stat into a mount
- * that is not there, a read of a file the size of a log — freezes all of them at once, and from the
- * outside that looks like nothing at all: no exception, no log line, just a window that will not
- * draw. Finding the cause took a `jstack` of a live process. With this running, the log says where
- * the thread is after [stallAfterMs] without an answer, again every [repeatEveryMs] while it stays
- * stuck, and how long it was gone once it answers.
- *
- * It works by posting a no-op to the UI thread ([post]) and timing how long that takes to run;
- * [tick] is called from a thread of its own, which is the one thing a stuck UI thread cannot stop.
+ * Times a heartbeat through the EDT's event queue. The EDT only acknowledges it, so collecting
+ * stacks, writing the log and saving a recording never run on the thread being measured.
  */
 internal class UiStallWatchdog(
     private val clock: () -> Long,
     private val post: (Runnable) -> Unit,
     private val warn: (String) -> Unit,
     private val info: (String) -> Unit,
-    private val stallAfterMs: Long = 2_000,
-    private val repeatEveryMs: Long = 30_000,
+    private val stallAfterMs: Long = 500,
+    private val repeatEveryMs: Long = 5_000,
 ) {
-    private val lock = Any()
+    private class Heartbeat(val sentAt: Long, val cpuAtPost: Long) {
+        @Volatile var answeredAt = -1L
+        var cpuAtAnswer = -1L
+        var reportedAt = -1L
+    }
 
-    /** When the heartbeat in flight was posted, or -1 when none is. */
-    private var sentAt = -1L
-
-    /** When this stall was last written down, or -1 when it has not been. */
-    private var reportedAt = -1L
-
-    /** The UI thread, as learned from the first heartbeat it ran. */
-    @Volatile
-    private var uiThread: Thread? = null
+    private val threads = ManagementFactory.getThreadMXBean()
+    private var pending: Heartbeat? = null
+    @Volatile private var uiThread: Thread? = null
 
     fun tick() {
         val now = clock()
-        val waited = synchronized(lock) {
-            if (sentAt < 0) {
-                sentAt = now
-                post(Runnable { answered() })
+        val heartbeat = pending
+        if (heartbeat != null) {
+            val answer = heartbeat.answeredAt
+            if (answer < 0) {
+                val waited = now - heartbeat.sentAt
+                if (waited >= stallAfterMs &&
+                    (heartbeat.reportedAt < 0 || now - heartbeat.reportedAt >= repeatEveryMs)
+                ) {
+                    heartbeat.reportedAt = now
+                    warn("UI thread has not answered for ${waited} ms${cpuDelta(heartbeat)}:\n${uiStack()}")
+                }
                 return
             }
-            val waited = now - sentAt
-            if (waited < stallAfterMs) return
-            if (reportedAt >= 0 && now - reportedAt < repeatEveryMs) return
-            reportedAt = now
-            waited
+            val waited = answer - heartbeat.sentAt
+            if (waited >= stallAfterMs) {
+                // A JVM pause or a descheduled watchdog can end before either thread samples it.
+                // Label that stack as post-recovery so it isn't mistaken for the blocked frame.
+                val stack = if (heartbeat.reportedAt < 0) " (stack sampled after recovery):\n${uiStack()}" else ""
+                info("UI thread answered again after ${waited} ms${cpuDelta(heartbeat)}$stack")
+            }
         }
-        warn("UI thread has not answered for $waited ms; every window is frozen until it does. It is at:\n${uiStack()}")
+        val next = Heartbeat(clock(), cpuTime())
+        pending = next
+        post(Runnable {
+            uiThread = Thread.currentThread()
+            next.cpuAtAnswer = threads.currentThreadCpuTime
+            next.answeredAt = clock()
+        })
     }
 
-    private fun answered() {
-        uiThread = Thread.currentThread()
-        val stalledFor = synchronized(lock) {
-            val stalledFor = if (reportedAt >= 0) clock() - sentAt else null
-            sentAt = -1
-            reportedAt = -1
-            stalledFor
-        }
-        stalledFor?.let { info("UI thread answered again after $it ms") }
+    private fun cpuTime(): Long = uiThread?.let { threads.getThreadCpuTime(it.threadId()) } ?: -1L
+
+    private fun cpuDelta(heartbeat: Heartbeat): String {
+        val end = if (heartbeat.answeredAt < 0) cpuTime() else heartbeat.cpuAtAnswer
+        if (heartbeat.cpuAtPost < 0 || end < heartbeat.cpuAtPost) return ""
+        return "; EDT CPU time ${(end - heartbeat.cpuAtPost) / 1_000_000} ms"
     }
 
     private fun uiStack(): String {
         val ui = uiThread
             ?: Thread.getAllStackTraces().keys.firstOrNull { it.name.startsWith("AWT-EventQueue") }
             ?: return "\t(the UI thread could not be found)"
-        return ui.stackTrace.take(STACK_FRAMES).joinToString("\n") { "\tat $it" }
+        return buildString {
+            val seen = mutableSetOf<Long>()
+            var id = ui.threadId()
+            while (id > 0 && seen.size < 8 && seen.add(id)) {
+                val snapshot = threads.getThreadInfo(id, 80) ?: break
+                append('"').append(snapshot.threadName).append("\" ").append(snapshot.threadState)
+                snapshot.lockInfo?.let { append(" waiting on ").append(it) }
+                snapshot.lockOwnerName?.let { append(" held by \"").append(it).append('"') }
+                appendLine()
+                for (frame in snapshot.stackTrace) appendLine("\tat $frame")
+                id = snapshot.lockOwnerId
+            }
+        }.trimEnd()
     }
 
     companion object {
-        private const val STACK_FRAMES = 40
-        private const val TICK_MS = 500L
+        @Volatile private var diagnostics: UiStallDiagnostics? = null
 
         /** Starts watching nop's UI thread, for as long as nop runs. */
         fun start() {
-            val watchdog = UiStallWatchdog(
-                clock = { System.nanoTime() / 1_000_000 },
-                post = SwingUtilities::invokeLater,
-                warn = Log::warn,
-                info = Log::info,
-            )
             thread(isDaemon = true, name = "ui-stall-watchdog") {
+                val capture = UiStallDiagnostics()
+                diagnostics = capture
+                val watchdog = UiStallWatchdog(
+                    clock = { System.nanoTime() / 1_000_000 },
+                    post = SwingUtilities::invokeLater,
+                    warn = capture::stall,
+                    info = capture::recovered,
+                )
                 while (true) {
-                    Thread.sleep(TICK_MS)
                     watchdog.tick()
+                    Thread.sleep(75)
                 }
             }
+        }
+
+        /** In-place exec skips JVM shutdown hooks, including the JFR repository cleanup. */
+        fun closeRecording() {
+            diagnostics?.close()
         }
     }
 }

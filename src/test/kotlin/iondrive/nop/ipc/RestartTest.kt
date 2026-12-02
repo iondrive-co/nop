@@ -1,5 +1,6 @@
 package iondrive.nop.ipc
 
+import iondrive.nop.LinuxSoftwareRendering
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -11,6 +12,20 @@ import java.nio.file.attribute.PosixFilePermissions
 import java.util.concurrent.TimeUnit
 
 class RestartTest {
+    @Test
+    fun `Linux successors select the compatible renderer for a generic software request`() {
+        val request = mutableMapOf("SKIKO_RENDER_API" to "SOFTWARE")
+        LinuxSoftwareRendering.prepareEnvironment(request, linux = false)
+        assertEquals("SOFTWARE", request["SKIKO_RENDER_API"])
+        LinuxSoftwareRendering.prepareEnvironment(request, linux = true)
+        assertEquals("SOFTWARE_COMPAT", request["SKIKO_RENDER_API"])
+
+        for (renderer in listOf("OPENGL", "SOFTWARE_FAST", "SOFTWARE_COMPAT")) {
+            val explicit = mutableMapOf("SKIKO_RENDER_API" to renderer)
+            LinuxSoftwareRendering.prepareEnvironment(explicit, linux = true)
+            assertEquals(renderer, explicit["SKIKO_RENDER_API"])
+        }
+    }
 
     @Test
     fun `the successor starts only once the old nop has exited`(@TempDir tmp: Path) {

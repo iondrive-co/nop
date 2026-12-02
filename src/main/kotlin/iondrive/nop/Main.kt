@@ -191,13 +191,10 @@ fun main(args: Array<String>) {
     // Otherwise, if another nop is already running, hand the requested paths off to it (or just ask
     // it to come to the foreground when no paths were supplied) and exit. The primary owns every
     // window, so it can raise the one that already holds the project rather than opening a second.
-    if (adoptFrom == null) {
-        if (SingleInstance.tryForward(argPaths, Settings.configRoot)) exitProcess(0)
-        LinuxMemoryScope.start(args, adopting = false)
-    } else {
-        LinuxMemoryScope.start(args, adopting = true)
-        if (!Handover.adopt(adoptFrom) && SingleInstance.tryForward(argPaths, Settings.configRoot)) exitProcess(0)
-    }
+    if (adoptFrom == null && SingleInstance.tryForward(argPaths, Settings.configRoot)) exitProcess(0)
+    LinuxMemoryScope.start(args, adopting = adoptFrom != null)
+    LinuxSoftwareRendering.start(args, adopting = adoptFrom != null)
+    if (adoptFrom != null && !Handover.adopt(adoptFrom) && SingleInstance.tryForward(argPaths, Settings.configRoot)) exitProcess(0)
 
     // Only the nop that owns the windows backs the sessions up — see [Backup].
     Backup.start()
@@ -537,7 +534,7 @@ fun main(args: Array<String>) {
         LaunchedEffect(Unit) {
             snapshotFlow { workspaces.firstOrNull { it.id == focusedId }?.activeTab?.path }
                 .distinctUntilChanged()
-                .collectLatest { Settings.saveActiveProject(it) }
+                .collectLatest { path -> withContext(Dispatchers.IO) { Settings.saveActiveProject(path) } }
         }
         LaunchedEffect(Unit) {
             snapshotFlow { recentProjects.toList() }
@@ -787,6 +784,7 @@ fun main(args: Array<String>) {
     // closing what it holds, and the worker would wait on a pipe nothing writes to again.
     iondrive.nop.worker.ProjectWorker.stop()
     if (RestartInPlace.pending != null) RestartInPlace.carryOut()
+    if (!iondrive.nop.agent.AgentInboxStore.awaitWrites()) Log.warn("timed out saving agent inboxes on exit")
     exitProcess(0)
 }
 

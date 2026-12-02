@@ -12,6 +12,8 @@ import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletableFuture.completedFuture
 import javax.swing.Timer
 
 /**
@@ -86,6 +88,8 @@ object AgentMessages {
         internal var retryAt: Long = 0L
         internal var attemptedAt: Long = 0L
         internal var attempts: Int = 0
+        internal var saving = false
+        internal var preparingDelivery: CompletableFuture<Unit>? = null
 
         /** As the next nop is handed it across a restart. */
         fun record() = Handover.HeldRecord(from, fromId, fromProject.path, body, typed, at, approved, id, sender,
@@ -139,6 +143,7 @@ object AgentMessages {
 
     /** When the pump last typed a message in, in any tab. Set in tests. */
     internal var lastSubmitAt = 0L
+    private var preparingMessage = false
 
     private val pump = Timer(PUMP_MS) { pump(System.currentTimeMillis()) }.apply { isRepeats = true }
 
@@ -215,15 +220,15 @@ object AgentMessages {
     }
 
     /** Holds [message] in the inbox of the tab [to] names, for the user to deliver or discard. */
-    fun send(caller: AgentSession, to: String, message: String): Outcome {
+    fun send(caller: AgentSession, to: String, message: String): CompletableFuture<Outcome> {
         val text = clean(message).trim()
-        refuseText(text)?.let { return it }
+        refuseText(text)?.let { return completedFuture(it) }
         val target = when (val found = resolve(to, sessions())) {
             is Found.One -> found.session
-            is Found.Error -> return Outcome(found.why, isError = true)
+            is Found.Error -> return completedFuture(Outcome(found.why, isError = true))
         }
-        if (target === caller) return Outcome("that is your own tab", isError = true)
-        refuseTarget(target)?.let { return it }
+        if (target === caller) return completedFuture(Outcome("that is your own tab", isError = true))
+        refuseTarget(target)?.let { return completedFuture(it) }
         val unasked = passesUnasked(caller, target)
         val held = Held(
             from = "tab \"${clean(caller.title)}\" (${caller.shortId}, ${caller.account.provider.id}/${caller.account.name}, in ${caller.projectDir.name})",
@@ -242,14 +247,14 @@ object AgentMessages {
      * rather than any tab's. It goes in unasked exactly when a message between that project's own tabs
      * would.
      */
-    internal fun sendService(caller: AgentServices.Registration, to: String, message: String): Outcome {
+    internal fun sendService(caller: AgentServices.Registration, to: String, message: String): CompletableFuture<Outcome> {
         val text = clean(message).trim()
-        refuseText(text)?.let { return it }
+        refuseText(text)?.let { return completedFuture(it) }
         val target = when (val found = resolve(to, sessions().filter { key(it.projectDir) == key(caller.projectDir) })) {
             is Found.One -> found.session
-            is Found.Error -> return Outcome(found.why, isError = true)
+            is Found.Error -> return completedFuture(Outcome(found.why, isError = true))
         }
-        refuseTarget(target)?.let { return it }
+        refuseTarget(target)?.let { return completedFuture(it) }
         val unasked = autoDelivers(target.projectDir)
         val held = Held(
             from = "service \"${clean(caller.name)}\" (in ${caller.projectDir.name})",
@@ -285,35 +290,56 @@ object AgentMessages {
      * let through is offered to the pump at once, so the answer says what actually happened to it —
      * typed in, or waiting and on what — and ends with its [Status] line.
      */
-    private fun enqueue(target: AgentSession, held: Held, unasked: Boolean, shownAs: String, freely: String): Outcome {
+    private fun enqueue(target: AgentSession, held: Held, unasked: Boolean, shownAs: String, freely: String): CompletableFuture<Outcome> {
+        val reply = CompletableFuture<Outcome>()
+        held.saving = true
         target.inbox.add(held)
         held.approved = unasked
-        try {
-            target.persistInbox()
-        } catch (e: Exception) {
-            target.inbox.remove(held)
-            Log.warn("could not save agent message ${held.id}: $e")
-            return Outcome("The message could not be saved; please retry: ${e.message}", isError = true)
-        }
-        val to = "\"${clean(target.title)}\" (${target.shortId})"
-        if (unasked) {
-            held.approved = true
-            Log.info("agent message ${held.id} from ${held.fromId} to ${target.shortId}: delivered without asking, as ${target.projectDir.name} allows")
-            startPump()
-            val now = System.currentTimeMillis()
-            val status = lookUp(held.id, held.sender, now) ?: statusOf(target, held, now)
-            val what = when (status.state) {
-                Status.State.Submitting, Status.State.Submitted -> "nop is typing it into that agent's prompt now."
-                Status.State.Waiting -> "nop types it into that agent's prompt once ${blocker(target, held, now) ?: NEXT_PASS}."
-                else -> "${status.detail}."
+        target.persistInbox { error ->
+            held.saving = false
+            if (error != null) {
+                target.inbox.remove(held)
+                // A newer snapshot may have included the message before its first write failed.
+                Log.warn("could not save agent message ${held.id}: $error")
+                target.persistInbox { rollbackError ->
+                    val detail = if (rollbackError == null) "The message could not be saved; please retry: ${error.message}"
+                    else "Could not confirm whether message ${held.id} was saved: ${error.message}"
+                    reply.complete(Outcome(detail, isError = true))
+                }
+                return@persistInbox
             }
-            return Outcome("Delivered to $to without asking the user, since $freely. $what\n${status.line}")
+            if (held in target.inbox && held.approved) {
+                Log.info("agent message ${held.id} from ${held.fromId} to ${target.shortId}: approved for delivery")
+                startPump()
+                val preparing = held.preparingDelivery ?: completedFuture(Unit)
+                preparing.thenRun {
+                    reply.complete(if (unasked) deliveryAnswer(target, held, freely)
+                        else Outcome((lookUp(held.id, held.sender) ?: statusOf(target, held)).line))
+                }
+                return@persistInbox
+            }
+            val status = lookUp(held.id, held.sender) ?: statusOf(target, held)
+            val to = "\"${clean(target.title)}\" (${target.shortId})"
+            Log.info("agent message ${held.id} from ${held.fromId} to ${target.shortId}: saved with status ${status.state.word}")
+            val heldText = if (held in target.inbox) {
+                "Held for the user in $to. nop shows it there with $shownAs, and nothing is " +
+                    "typed into that agent until the user chooses Deliver; they may discard it instead.\n"
+            } else ""
+            reply.complete(Outcome(heldText + status.line))
         }
-        Log.info("agent message ${held.id} from ${held.fromId} to ${target.shortId}: held for the user")
-        return Outcome(
-            "Held for the user in $to. nop shows it there with $shownAs, and nothing is typed into that agent until the " +
-                "user chooses Deliver; they may discard it instead.\n${statusOf(target, held).line}",
-        )
+        return reply
+    }
+
+    private fun deliveryAnswer(target: AgentSession, held: Held, freely: String): Outcome {
+        val to = "\"${clean(target.title)}\" (${target.shortId})"
+        val now = System.currentTimeMillis()
+        val status = lookUp(held.id, held.sender, now) ?: statusOf(target, held, now)
+        val what = when (status.state) {
+            Status.State.Submitting, Status.State.Submitted -> "nop is typing it into that agent's prompt now."
+            Status.State.Waiting -> "nop types it into that agent's prompt once ${blocker(target, held, now) ?: NEXT_PASS}."
+            else -> "${status.detail}."
+        }
+        return Outcome("Delivered to $to without asking the user, since $freely. $what\n${status.line}")
     }
 
     /** The user's Deliver: types [held] into [session] now, or as soon as the tab can take it. */
@@ -353,8 +379,11 @@ object AgentMessages {
      */
     internal fun pump(now: Long) {
         val waiting = sessions().filter { s -> !s.ended && s.inbox.any { it.approved } }
-        if (now - lastSubmitAt >= BETWEEN_SUBMITS_MS) {
-            val ready = waiting.firstOrNull { waitReason(it, now) == null && it.inbox.first { held -> held.approved }.retryAt <= now }
+        if (!preparingMessage && now - lastSubmitAt >= BETWEEN_SUBMITS_MS) {
+            val ready = waiting.firstOrNull { session ->
+                val first = session.inbox.first { it.approved }
+                session.inFlightMessage == null && !first.saving && first.retryAt <= now && waitReason(session, now) == null
+            }
             if (ready != null) {
                 val next = ready.inbox.first { it.approved }
                 ready.inbox.remove(next)
@@ -369,17 +398,40 @@ object AgentMessages {
     /** Types [held], out of [s]'s inbox now, into its prompt, and keeps its [Status] as it goes. */
     private fun typeIn(s: AgentSession, held: Held, now: Long) {
         val receivingRun = s.run
+        val previousAttempt = held.attemptedAt
         if (held.attempts++ == 0) held.attemptedAt = now
         s.inFlightMessage = held
-        try {
-            s.persistInbox()
-        } catch (e: Exception) {
-            s.inFlightMessage = null
-            s.inbox.add(0, held)
-            held.retryAt = now + 3_000
-            Log.warn("agent message ${held.id} was not sent because its pending receipt could not be saved: $e")
-            return
+        preparingMessage = true
+        val prepared = CompletableFuture<Unit>()
+        held.preparingDelivery = prepared
+        s.persistInbox { error ->
+            try {
+                if (s.handedOver || s.inFlightMessage !== held) return@persistInbox
+                val at = maxOf(now, System.currentTimeMillis())
+                if (error != null || s.run !== receivingRun || waitReason(s, at) != null) {
+                    s.inFlightMessage = null
+                    held.attempts--
+                    held.attemptedAt = previousAttempt
+                    s.inbox.add(0, held)
+                    if (error != null) {
+                        held.retryAt = at + 3_000
+                        Log.warn("agent message ${held.id} was not sent because its pending receipt could not be saved: $error")
+                    }
+                    s.persistInbox()
+                    startPump()
+                } else {
+                    lastSubmitAt = at
+                    submitPrepared(s, held, receivingRun, at)
+                }
+            } finally {
+                preparingMessage = false
+                held.preparingDelivery = null
+                prepared.complete(Unit)
+            }
         }
+    }
+
+    private fun submitPrepared(s: AgentSession, held: Held, receivingRun: AgentRun, now: Long) {
         val to = "\"${clean(s.title)}\" (${s.shortId})"
         gone[held.id] = held.sender to Status(held.id, Status.State.Submitting,
             if (s.usesControlDelivery) "sending to $to at ${clock(now)}"
@@ -387,6 +439,7 @@ object AgentMessages {
         Log.info("agent message ${held.id} from ${held.fromId} to ${s.shortId}: " +
             if (s.usesControlDelivery) "sending through Codex's local control socket" else "typing it in")
         typeInto(s, held) { entered ->
+            if (s.handedOver) return@typeInto
             if (s.inFlightMessage === held) s.inFlightMessage = null
             val at = System.currentTimeMillis()
             gone[held.id] = held.sender to if (entered) {
@@ -406,8 +459,8 @@ object AgentMessages {
                     Status(held.id, Status.State.Undeliverable, "typed into $to's prompt, but its CLI stopped before the Enter that sends it")
                 }
             }
-            runCatching { s.persistInbox() }.onFailure {
-                Log.warn("could not save agent message ${held.id}'s delivery result; its saved receipt remains available: $it")
+            s.persistInbox { error ->
+                if (error != null) Log.warn("could not save agent message ${held.id}'s delivery result; its saved receipt remains available: $error")
             }
         }
     }
@@ -424,7 +477,7 @@ object AgentMessages {
     fun waitReason(s: AgentSession, now: Long = System.currentTimeMillis()): String? {
         val terminal = s.run.session
         return when {
-            s.ended -> "its CLI has ended"
+            s.ended || s.handedOver -> "its CLI has ended"
             !terminal.isStarted || terminal.deferred -> "the tab is opened and its CLI starts"
             !terminal.running -> "its CLI is running again"
             now - s.run.startedAt.toEpochMilli() < BOOT_MS -> "its CLI has finished starting"
@@ -450,6 +503,7 @@ object AgentMessages {
      * Enter lands before the next text arrives.
      */
     internal fun blocker(s: AgentSession, held: Held, now: Long = System.currentTimeMillis()): String? {
+        if (held.saving) return "nop saves the message"
         waitReason(s, now)?.let { return it }
         val first = s.inbox.firstOrNull { it.approved }
         if (first != null && first !== held) return "the message ahead of it has gone in"
@@ -471,7 +525,13 @@ object AgentMessages {
 
     /** Where the message [id] that [sender] sent has got to, or null when nop has no record of it from them. */
     internal fun lookUp(id: String, sender: String, now: Long = System.currentTimeMillis()): Status? {
-        for (s in sessions()) s.inbox.firstOrNull { it.id == id && it.sender == sender }?.let { return statusOf(s, it, now) }
+        for (s in sessions()) {
+            s.inbox.firstOrNull { it.id == id && it.sender == sender }?.let { return statusOf(s, it, now) }
+            val pending = s.inFlightMessage
+            if (pending?.id == id && pending.sender == sender && pending.preparingDelivery != null) {
+                return Status(id, Status.State.Waiting, "nop is saving its pending delivery to ${s.shortId}")
+            }
+        }
         return gone[id]?.takeIf { it.first == sender }?.second
     }
 

@@ -35,7 +35,7 @@ class AgentSessionsTest {
             old.session.javaClass.getDeclaredField("process").apply { isAccessible = true }.set(old.session, process)
             val blocked = Files.writeString(tmp.resolve("blocked"), "not a directory")
             val draft = session.handoverDraft(account("claude-fern")).copy(path = blocked.resolve("brief.md"))
-            org.junit.jupiter.api.Assertions.assertThrows(Exception::class.java) { session.handOver(draft.target, draft = draft) }
+            org.junit.jupiter.api.Assertions.assertThrows(Exception::class.java) { session.handOver(draft.target, draft = draft).get(30, java.util.concurrent.TimeUnit.SECONDS) }
             assertFalse(process.isAlive, "the outgoing CLI must be dead even when summary writing fails")
             assertTrue(session.run === old, "a failed summary must not launch a replacement")
             assertTrue(session.ended, "delivery must stay closed after a failed switch")
@@ -1348,7 +1348,7 @@ class AgentSessionsTest {
         val session = sessions().open(tmp.toFile(), account("claude-alpha"))
         session.titleFromTranscript("BACKFILL rule health")
 
-        session.handOver(account("claude-bravo"))
+        session.handOver(account("claude-bravo")).get(30, java.util.concurrent.TimeUnit.SECONDS)
         session.titleFromTranscript("Handoff from Claude Code")
 
         assertEquals("BACKFILL rule health", session.title)
@@ -1360,7 +1360,7 @@ class AgentSessionsTest {
         val session = sessions().open(tmp.toFile(), account("codex", Provider.OpenAI))
         assertEquals("Agent", session.title)
 
-        session.handOver(account("claude-bravo"))
+        session.handOver(account("claude-bravo")).get(30, java.util.concurrent.TimeUnit.SECONDS)
         session.titleFromTranscript("Handoff from Codex continuation")
 
         assertEquals("Agent", session.title)
@@ -1372,7 +1372,7 @@ class AgentSessionsTest {
         val session = sessions().open(tmp.toFile(), account("claude-alpha"))
         session.rename("Custom investigation")
 
-        session.handOver(account("claude-bravo"))
+        session.handOver(account("claude-bravo")).get(30, java.util.concurrent.TimeUnit.SECONDS)
         session.titleFromTranscript("Handoff from Claude Code")
 
         assertEquals("Custom investigation", session.title)
@@ -1382,7 +1382,7 @@ class AgentSessionsTest {
     @Test
     fun `a handover starts the new run with the chosen model`(@TempDir tmp: Path) {
         val session = sessions().open(tmp.toFile(), account("claude-alpha"))
-        session.handOver(account("claude-bravo").copy(model = "claude-haiku-4-5"))
+        session.handOver(account("claude-bravo").copy(model = "claude-haiku-4-5")).get(30, java.util.concurrent.TimeUnit.SECONDS)
 
         assertEquals("claude-haiku-4-5", session.run.account.model)
     }
@@ -1393,7 +1393,7 @@ class AgentSessionsTest {
         val draft = session.handoverDraft(account("claude-bravo"))
         val edited = draft.prompt + " Then run the tests."
 
-        val written = session.handOver(draft.target, draft = draft.copy(prompt = edited))
+        val written = session.handOver(draft.target, draft = draft.copy(prompt = edited)).get(30, java.util.concurrent.TimeUnit.SECONDS)
 
         assertEquals(draft.path, written.path)
         assertTrue(java.nio.file.Files.exists(written.path))
@@ -1411,7 +1411,7 @@ class AgentSessionsTest {
         session.log.append(AgentEvent.ToolFinished("check", exitCode = 0, at = 4))
         session.log.append(AgentEvent.AssistantMessage(listOf(Block.Text("Next, verify the defaults.")), at = 5))
 
-        val written = session.handOver(account("claude-fern"))
+        val written = session.handOver(account("claude-fern")).get(30, java.util.concurrent.TimeUnit.SECONDS)
         val history = written.path.resolveSibling(written.path.fileName.toString().removeSuffix(".md") + "-history.md")
         assertTrue(written.text.length <= Handoff.BRIEF_LIMIT)
         assertTrue("Next, verify the defaults." in written.text)
@@ -1428,7 +1428,7 @@ class AgentSessionsTest {
         java.nio.file.Files.createDirectories(draft.path.parent)
         java.nio.file.Files.writeString(draft.path, "another handover")
 
-        val written = session.handOver(draft.target, draft = draft)
+        val written = session.handOver(draft.target, draft = draft).get(30, java.util.concurrent.TimeUnit.SECONDS)
 
         assertNotEquals(draft.path, written.path)
         assertEquals("another handover", java.nio.file.Files.readString(draft.path))
@@ -1442,7 +1442,7 @@ class AgentSessionsTest {
         val history = draft.path.resolveSibling(draft.path.fileName.toString().removeSuffix(".md") + "-history.md")
         Files.createDirectories(history.parent)
         Files.writeString(history, "Keep this earlier history")
-        val written = session.handOver(draft.target, draft = draft)
+        val written = session.handOver(draft.target, draft = draft).get(30, java.util.concurrent.TimeUnit.SECONDS)
         assertNotEquals(draft.path, written.path)
         assertEquals("Keep this earlier history", Files.readString(history))
         assertTrue(written.path.toAbsolutePath().toString() in session.run.command.argv.last())
@@ -1451,7 +1451,7 @@ class AgentSessionsTest {
     @Test
     fun `a handover to the same account starts the new run with the chosen model`(@TempDir tmp: Path) {
         val session = sessions().open(tmp.toFile(), account("claude-alpha"))
-        session.handOver(account("claude-alpha").copy(model = "claude-haiku-4-5"))
+        session.handOver(account("claude-alpha").copy(model = "claude-haiku-4-5")).get(30, java.util.concurrent.TimeUnit.SECONDS)
 
         assertEquals("claude-alpha", session.account.name)
         assertEquals("claude-haiku-4-5", session.run.account.model)
@@ -1474,7 +1474,7 @@ class AgentSessionsTest {
         assertTrue(session.run.session.isStarted)
 
         // Handover happens (e.g. while the user is focused on another project or tab)
-        session.handOver(account("claude-bravo"))
+        session.handOver(account("claude-bravo")).get(30, java.util.concurrent.TimeUnit.SECONDS)
 
         // The new session must be started immediately without waiting for focus!
         assertTrue(session.run.session.isStarted, "new run after handover must start eagerly so work continues in background")
@@ -1486,7 +1486,7 @@ class AgentSessionsTest {
         val session = sessions().open(tmp.toFile(), account("claude-alpha"))
         assertFalse(session.run.session.isStarted)
 
-        session.handOver(account("claude-bravo"))
+        session.handOver(account("claude-bravo")).get(30, java.util.concurrent.TimeUnit.SECONDS)
         assertFalse(session.run.session.isStarted, "an unstarted run should remain unstarted across handover in tests")
     }
 

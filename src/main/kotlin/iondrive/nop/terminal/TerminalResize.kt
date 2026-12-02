@@ -28,6 +28,8 @@ internal class TerminalResize(
 ) {
     private val resizeLock = Any()
     private var pending: ScheduledFuture<*>? = null
+    private var restoring = (connector as? PtyTtyConnector)?.hasReplay == true
+    private var resizeAfterReplay: Pair<TermSize, RequestOrigin>? = null
     private var initial = true
     private var stopped = false
     private var applied: TermSize? = null
@@ -47,6 +49,12 @@ internal class TerminalResize(
     override fun postResize(size: TermSize, origin: RequestOrigin) {
         synchronized(resizeLock) {
             if (stopped) return
+            if (restoring) {
+                // The replay addresses cells in the inherited geometry. Hold layout requests
+                // until those cells have been restored and the CLI can redraw on the new size.
+                resizeAfterReplay = size to origin
+                return
+            }
             val request = ++revision
             pending?.cancel(false)
             pending = null
@@ -64,6 +72,16 @@ internal class TerminalResize(
                     }
                 }, delayMs, TimeUnit.MILLISECONDS)
             }
+        }
+    }
+
+    /** The emulator has consumed the replay and is about to read the adopted PTY. */
+    fun replayFinished() {
+        synchronized(resizeLock) {
+            restoring = false
+            val resize = resizeAfterReplay ?: return
+            resizeAfterReplay = null
+            postResize(resize.first, resize.second)
         }
     }
 
@@ -88,6 +106,7 @@ internal class TerminalResize(
         synchronized(resizeLock) {
             stopped = true
             revision++
+            resizeAfterReplay = null
             pending?.cancel(false)
             pending = null
         }

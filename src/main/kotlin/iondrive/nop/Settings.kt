@@ -1,5 +1,6 @@
 package iondrive.nop
 
+import iondrive.nop.agent.writeAtomically
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
@@ -310,14 +311,17 @@ object Settings {
      * Null when nothing was saved or no project was active.
      */
     fun loadActiveProject(): Path? {
-        val v = load()["active"]?.takeIf { it.isNotBlank() } ?: return null
+        val local = runCatching { Files.readString(configFile.resolveSibling("active-project")) }.getOrNull()
+        val v = (local ?: load()["active"])?.takeIf { it.isNotBlank() } ?: return null
         return runCatching { Paths.get(v) }.getOrNull()
     }
 
     fun saveActiveProject(path: Path?) {
-        val map = load()
-        if (path == null) map.remove("active") else map["active"] = path.toAbsolutePath().normalize().toString()
-        save(map)
+        // Focus changes are persisted off the EDT. A separate file lets them save independently
+        // of updates to the shared window and settings state.
+        runCatching {
+            writeAtomically(configFile.resolveSibling("active-project"), path?.toAbsolutePath()?.normalize()?.toString().orEmpty())
+        }.onFailure { Log.warn("could not save the active project: $it") }
     }
 
     /**

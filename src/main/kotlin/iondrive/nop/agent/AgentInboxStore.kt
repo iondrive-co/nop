@@ -9,10 +9,30 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import javax.swing.SwingUtilities
 
 /** Unacknowledged messages survive process failure as well as an orderly handover. */
 internal object AgentInboxStore {
     private val json = Json { ignoreUnknownKeys = true }
+    private val writer = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "agent-inbox-writer").apply { isDaemon = true }
+    }
+    @Volatile internal var writeSnapshot: (String, List<Handover.HeldRecord>, Path) -> Unit = ::save
+
+    /** Snapshot order is also disk order. A completion on the EDT never waits for the filesystem. */
+    fun saveLater(sessionId: String, messages: List<Handover.HeldRecord>, done: (Throwable?) -> Unit) {
+        val root = Accounts.dataRoot().resolve("inboxes")
+        writer.execute {
+            val error = runCatching { writeSnapshot(sessionId, messages, root) }.exceptionOrNull()
+            SwingUtilities.invokeLater { done(error) }
+        }
+    }
+
+    /** Flush pending writes after the windows have closed, including when nop will exec itself. */
+    fun awaitWrites(timeoutSeconds: Long = 5): Boolean =
+        runCatching { writer.submit {}.get(timeoutSeconds, TimeUnit.SECONDS) }.isSuccess
 
     fun load(sessionId: String, root: Path = Accounts.dataRoot().resolve("inboxes")): List<Handover.HeldRecord>? {
         val file = root.resolve("$sessionId.json")

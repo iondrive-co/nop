@@ -1,5 +1,6 @@
 package iondrive.nop.ipc
 
+import iondrive.nop.LinuxSoftwareRendering
 import iondrive.nop.terminal.InheritedEnvironment
 import java.nio.file.Files
 import java.nio.file.Path
@@ -94,6 +95,7 @@ object Restart {
         InheritedEnvironment.of(own).apply {
             remove("_JPACKAGE_LAUNCHER")
             keys.removeAll { PID_KEYED.matches(it) }
+            LinuxSoftwareRendering.prepareEnvironment(this)
         }
 
     private val PID_KEYED = Regex("(JAVA_MAIN_CLASS|JAVA_STARTED_ON_FIRST_THREAD|APP_NAME|APP_ICON)_[0-9]+")

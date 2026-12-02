@@ -7,6 +7,8 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -54,36 +56,86 @@ class UiStallWatchdogTest {
         while (uiThread!!.state != Thread.State.WAITING) Thread.onSpinWait()
 
         watchdog.tick()
-        now.set(1_999)
+        now.set(499)
         watchdog.tick()
         assertTrue(warnings.isEmpty(), "reported before the UI thread had been gone long enough")
 
-        now.set(2_000)
+        now.set(500)
         watchdog.tick()
         assertEquals(1, warnings.size)
-        assertContains(warnings.single(), "has not answered for 2000 ms")
+        assertContains(warnings.single(), "has not answered for 500 ms")
         assertContains(warnings.single(), "stuckOnTheDisk")
 
-        now.set(10_000)
+        now.set(4_000)
         watchdog.tick()
         assertEquals(1, warnings.size, "reported the same stall again too soon")
-        now.set(32_000)
+        now.set(5_500)
         watchdog.tick()
         assertEquals(2, warnings.size)
 
         release.countDown()
         settle()
-        assertEquals(listOf("UI thread answered again after 32000 ms"), infos)
+        watchdog.tick()
+        assertContains(infos.single(), "UI thread answered again after 5500 ms")
     }
 
     @Test fun `a UI thread that answers in time is never reported`() {
         repeat(10) {
             watchdog.tick()
             settle()
-            now.addAndGet(1_500)
+            now.addAndGet(400)
             watchdog.tick()
         }
         assertTrue(warnings.isEmpty())
         assertTrue(infos.isEmpty())
+    }
+
+    @Test fun `a heartbeat that recovers before the next sample still records the stall`() {
+        var heartbeat: Runnable? = null
+        val watch = UiStallWatchdog(now::get, { heartbeat = it }, warnings::add, infos::add)
+        watch.tick()
+        now.set(650)
+        heartbeat!!.run()
+        now.set(700)
+        watch.tick()
+        assertTrue(warnings.isEmpty())
+        assertContains(infos.single(), "after 650 ms")
+        assertContains(infos.single(), "stack sampled after recovery")
+    }
+
+    @Test fun `a blocked EDT reports the thread holding its monitor`() {
+        val ready = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val monitor = Any()
+        val owner = thread(name = "test-monitor-owner", isDaemon = true) {
+            synchronized(monitor) {
+                ready.countDown()
+                release.await()
+            }
+        }
+        try {
+            assertTrue(ready.await(15, TimeUnit.SECONDS))
+            watchdog.tick()
+            settle()
+            val eventThread = AtomicReference<Thread>()
+            ui.execute {
+                eventThread.set(Thread.currentThread())
+                synchronized(monitor) {}
+            }
+            val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(15)
+            while (eventThread.get()?.state != Thread.State.BLOCKED && System.nanoTime() < until) Thread.sleep(5)
+            assertEquals(Thread.State.BLOCKED, eventThread.get()?.state)
+            watchdog.tick()
+            now.set(500)
+            watchdog.tick()
+            val report = warnings.single()
+            assertContains(report, "\"test-ui\" BLOCKED")
+            assertContains(report, "held by \"test-monitor-owner\"")
+            assertContains(report, "\"test-monitor-owner\" WAITING")
+            assertContains(report, "CountDownLatch.await")
+        } finally {
+            release.countDown()
+            owner.join(15_000)
+        }
     }
 }

@@ -640,6 +640,18 @@ class SettingsTest {
     }
 
     @Test
+    fun `clearing the active project supersedes the legacy state file`(@TempDir tmp: Path) {
+        Settings.configRoot = tmp
+        val dir = Files.createDirectories(tmp.resolve("nop"))
+        val previous = tmp.resolve("previous")
+        Files.writeString(dir.resolve("state"), "active=$previous\n")
+        assertEquals(previous, Settings.loadActiveProject())
+
+        Settings.saveActiveProject(null)
+        assertNull(Settings.loadActiveProject())
+    }
+
+    @Test
     fun `saving the active project does not clobber the open list`(@TempDir tmp: Path) {
         Settings.configRoot = tmp
         val proj = tmp.resolve("project").also { Files.createDirectories(it) }

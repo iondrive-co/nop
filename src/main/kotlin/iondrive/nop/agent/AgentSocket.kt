@@ -17,6 +17,7 @@ import java.nio.file.attribute.PosixFilePermissions
 import java.security.SecureRandom
 import java.util.concurrent.Executors
 import java.util.concurrent.FutureTask
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import javax.swing.SwingUtilities
 
@@ -237,7 +238,7 @@ object AgentSocket {
             onEdt { AgentMessages.list(caller) } ?: AgentMessages.Outcome("nop did not answer in time", isError = true)
 
         override fun send(caller: AgentSession, to: String, message: String) =
-            onEdt { AgentMessages.send(caller, to, message) } ?: AgentMessages.Outcome("nop did not answer in time", isError = true)
+            sendOnEdt { AgentMessages.send(caller, to, message) }
 
         override fun status(caller: AgentSession, id: String) =
             onEdt { AgentMessages.status(caller, id) } ?: AgentMessages.Outcome("nop did not answer in time", isError = true)
@@ -257,7 +258,7 @@ object AgentSocket {
             onEdt { AgentMessages.listService(caller) } ?: AgentMessages.Outcome("nop did not answer in time", isError = true)
 
         override fun sendService(caller: AgentServices.Registration, to: String, message: String) =
-            onEdt { AgentMessages.sendService(caller, to, message) } ?: AgentMessages.Outcome("nop did not answer in time", isError = true)
+            sendOnEdt { AgentMessages.sendService(caller, to, message) }
 
         override fun statusService(caller: AgentServices.Registration, id: String) =
             onEdt { AgentMessages.statusService(caller, id) } ?: AgentMessages.Outcome("nop did not answer in time", isError = true)
@@ -267,6 +268,12 @@ object AgentSocket {
             val project = onEdt { caller.projectDir.toPath() } ?: return AgentMessages.Outcome("nop did not answer in time", isError = true)
             return if (forget) SharedMemory.forget(project, scope, text) else SharedMemory.remember(project, scope, text)
         }
+    }
+
+    private fun sendOnEdt(block: () -> CompletableFuture<AgentMessages.Outcome>): AgentMessages.Outcome {
+        val reply = onEdt(block) ?: return AgentMessages.Outcome("nop did not answer in time", isError = true)
+        return runCatching { reply.get(CLIENT_TIMEOUT_S, TimeUnit.SECONDS) }
+            .getOrElse { AgentMessages.Outcome("nop did not finish saving the message in time", isError = true) }
     }
 
     /** [block]'s value, computed on the EDT; null if the EDT did not get to it within a few seconds. */

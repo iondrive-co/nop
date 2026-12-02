@@ -263,7 +263,8 @@ compose.desktop {
             // Analyzed projects can use every Java SE API, including modules nop itself never loads.
             // jdk.unsupported is sun.misc.Signal: how nop takes SIGTERM itself rather than be ended by
             // it without a trace — see EndSignals.
-            modules("java.se", "java.management", "java.compiler", "jdk.compiler", "java.net.http", "jdk.net", "jdk.jfr", "jdk.unsupported")
+            // jdk.management exposes HotSpot's diagnostic command for the per-user GC log path.
+            modules("java.se", "java.management", "java.compiler", "jdk.compiler", "java.net.http", "jdk.net", "jdk.jfr", "jdk.management", "jdk.unsupported")
             packageName = "nop"
             packageVersion = "2.0.2"
             description = "Desktop editor and change reviewer"

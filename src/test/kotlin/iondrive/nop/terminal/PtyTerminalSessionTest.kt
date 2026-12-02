@@ -1,6 +1,7 @@
 package iondrive.nop.terminal
 
 import com.jediterm.core.util.TermSize
+import com.jediterm.terminal.RequestOrigin
 import com.jediterm.terminal.ui.JediTermWidget
 import com.jediterm.terminal.ui.settings.DefaultSettingsProvider
 import com.pty4j.PtyProcess
@@ -14,6 +15,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertTimeoutPreemptively
 import org.junit.jupiter.api.condition.DisabledOnOs
 import org.junit.jupiter.api.condition.OS
+import java.awt.Color
 import java.awt.GraphicsEnvironment
 import java.io.File
 import java.net.ServerSocket
@@ -51,6 +53,44 @@ class PtyTerminalSessionTest {
             session.dispose()
             child.destroyForcibly()
             child.inputStream.close()
+        }
+    }
+
+    @Test
+    fun `layout waits for the saved screen before resizing a live PTY`() {
+        val process = ptyProcess("sh", "-c", "read line; printf '\\033[1;1HResult: %s' \"\$line\"; exec sleep 30")
+        val oldSize = TermSize(80, 24)
+        val newSize = TermSize(90, 12)
+        var widget: NopTerminalWidget? = null
+        val connector = PtyTtyConnector(
+            process,
+            replay = "\u001b[24;70HBefore reload".toByteArray(),
+            replayState = { active -> if (!active) (widget!!.terminalStarter as TerminalResize).replayFinished() },
+        )
+        try {
+            SwingUtilities.invokeAndWait {
+                val w = NopTerminalWidget(oldSize.columns, oldSize.rows, NopTerminalSettings(Color.WHITE, Color.BLACK, Color.BLUE))
+                widget = w
+                w.ttyConnector = connector
+                w.terminalStarter!!.postResize(newSize, RequestOrigin.User)
+            }
+            val w = widget!!
+            w.executorServiceManager.singleThreadScheduledExecutor.submit {}.get(15, TimeUnit.SECONDS)
+            assertEquals(oldSize.columns, w.terminalTextBuffer.width)
+            assertEquals(oldSize.rows, w.terminalTextBuffer.height)
+            SwingUtilities.invokeAndWait { w.start() }
+            awaitTrue("the restored terminal delivers the new size to the PTY") {
+                process.winSize.columns == newSize.columns && process.winSize.rows == newSize.rows
+            }
+            connector.write("after reload\r")
+            awaitTrue("live output reaches the restored screen") {
+                "Result: after reload" in w.terminalTextBuffer.getScreenLines()
+            }
+            assertTrue(process.isAlive)
+        } finally {
+            connector.releasing = true
+            process.destroyForcibly()
+            SwingUtilities.invokeAndWait { widget?.close() }
         }
     }
 
@@ -262,12 +302,19 @@ class PtyTerminalSessionTest {
 
     @Test
     fun `resize forwards a window size without throwing`() = assertTimeoutPreemptively(Duration.ofSeconds(10)) {
-        val proc = ptyProcess("sh", "-c", "sleep 0.5")
+        val proc = ptyProcess("sh", "-c", "printf 'ready\\n'; read line")
         val connector = PtyTtyConnector(proc)
-        connector.resize(TermSize(120, 40))
-        assertTrue(connector.isConnected)
-        connector.drainToEof()
-        connector.waitFor()
+        try {
+            assertTrue("ready" in connector.readUntil("ready"))
+            connector.resize(TermSize(120, 40))
+            assertEquals(120, proc.winSize.columns)
+            assertEquals(40, proc.winSize.rows)
+            connector.write("done\r")
+            connector.drainToEof()
+            assertEquals(0, connector.waitFor())
+        } finally {
+            proc.destroyForcibly()
+        }
     }
 
     /**

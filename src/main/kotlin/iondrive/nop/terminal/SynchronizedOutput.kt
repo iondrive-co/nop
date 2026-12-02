@@ -20,7 +20,7 @@ internal class SynchronizedOutput(
     @Volatile private var startedAt = 0L
     @Volatile private var lastOutputAt = 0L
     private var modeEnabled = false
-    private var replaying = false
+    @Volatile private var replaying = false
 
     /** Antigravity emits its erase commands before the synchronized frame that repaints them. */
     var clearsStartUpdates: Boolean = false
@@ -34,8 +34,9 @@ internal class SynchronizedOutput(
     var onViewportWipeRow: ((Int) -> Unit)? = null
 
     fun eraseInDisplay(mode: Int) {
-        if (clearsStartUpdates || (screenClearsStartUpdates && (mode == 2 || mode == 3)) ||
-            (historyClearsStartUpdates && mode == 3)
+        // A replay already holds painting. Only a live clear can open a new update.
+        if (!replaying && (clearsStartUpdates || (screenClearsStartUpdates && (mode == 2 || mode == 3)) ||
+            (historyClearsStartUpdates && mode == 3))
         ) {
             begin()
         }

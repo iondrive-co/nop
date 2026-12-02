@@ -73,6 +73,7 @@ class TerminalSession private constructor(
      * the user's own prompts apart from those ([UserMessages]). Null for any other terminal.
      */
     private val nopPrompts: List<String>? = null,
+    private val clearsStartUpdates: Boolean = false,
     private val screenClearsStartUpdates: Boolean = false,
     private val preserveScrollback: Boolean = false,
     private val prepareCommand: (() -> AgentCommand)? = null,
@@ -300,7 +301,7 @@ class TerminalSession private constructor(
         (w.terminalPanel as NopTerminalPanel).apply {
             preserveScrollback = this@TerminalSession.preserveScrollback
             synchronizedOutput.apply {
-                clearsStartUpdates = env["AGY_CLI_DISABLE_ESCAPE_SEQUENCE_OPTIMIZATIONS"] == "1"
+                this.clearsStartUpdates = this@TerminalSession.clearsStartUpdates
                 this.screenClearsStartUpdates = this@TerminalSession.screenClearsStartUpdates
             }
         }
@@ -704,7 +705,10 @@ class TerminalSession private constructor(
             // The replay is history, so it skips [outputTap] — a quota wall in it is one the last nop
             // has already dealt with — but the paste mode it leaves on is the program's mode now.
             replayTap = { text -> noteBracketedPaste(text) },
-            replayState = { active -> (w.terminalPanel as? NopTerminalPanel)?.synchronizedOutput?.replay(active) },
+            replayState = { active ->
+                if (!active) (w.terminalStarter as? TerminalResize)?.replayFinished()
+                (w.terminalPanel as? NopTerminalPanel)?.synchronizedOutput?.replay(active)
+            },
             tap = { text ->
                 noteBracketedPaste(text)
                 outputTap?.invoke(text)
@@ -1026,6 +1030,7 @@ class TerminalSession private constructor(
             adopted: Adopted? = null,
             /** How the prompts nop types in begin — see [TerminalSession.nopPrompts]. */
             nopPrompts: List<String>? = null,
+            clearsStartUpdates: Boolean = false,
             screenClearsStartUpdates: Boolean = false,
             prepareCommand: (() -> AgentCommand)? = null,
         ): TerminalSession =
@@ -1038,6 +1043,7 @@ class TerminalSession private constructor(
                 outputTap = outputTap,
                 adopted = adopted,
                 nopPrompts = nopPrompts,
+                clearsStartUpdates = clearsStartUpdates,
                 screenClearsStartUpdates = screenClearsStartUpdates,
                 preserveScrollback = true,
                 prepareCommand = prepareCommand,

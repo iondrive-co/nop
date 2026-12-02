@@ -11,11 +11,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import iondrive.nop.agent.Account
 import iondrive.nop.agent.AgentSessions
 import iondrive.nop.agent.Handoff
 import iondrive.nop.agent.PastSession
 import iondrive.nop.agent.UsageReading
+import org.jetbrains.jewel.ui.component.Text
 import java.nio.file.Path
 import javax.swing.JPanel
 
@@ -70,7 +73,7 @@ fun AgentPanel(
     // start or a switch must not suppress them for the next run, which after a switch is a
     // different provider entirely.
     var dismissedAt by remember(selected.sessionId) { mutableStateOf(0L) }
-    val showExit = selected.ended && selected.endedAt > dismissedAt
+    val showExit = selected.ended && !selected.handoverPending && selected.endedAt > dismissedAt
     LaunchedEffect(selected, selected.summary.shown) {
         if (!selected.summary.shown) selected.session.requestFocus()
     }
@@ -84,14 +87,20 @@ fun AgentPanel(
             onUpdateAccount = onUpdateAccount,
             onHandOver = { draft -> selected.handOver(draft.target, draft = draft) },
         )
+        if (selected.handoverPending) Text("Preparing handover…")
+        selected.handoverError?.takeUnless { selected.handoverPending }?.let { Text("Handover failed. $it") }
         // What other agents have sent this one, held until the user delivers or discards it.
         AgentInbox(selected)
         if (showExit) {
+            var fromScreenOnly by remember(selected, selected.endedAt) { mutableStateOf(false) }
+            LaunchedEffect(selected, selected.endedAt) {
+                fromScreenOnly = withContext(Dispatchers.IO) { Handoff.fromScreenOnly(selected.log) }
+            }
             AgentExitPanel(
                 session = selected,
                 accounts = accounts,
                 readings = readings,
-                fromScreenOnly = remember(selected, selected.endedAt) { Handoff.fromScreenOnly(selected.log) },
+                fromScreenOnly = fromScreenOnly,
                 modelsFor = modelsFor,
                 onUpdateAccount = onUpdateAccount,
                 onReopen = {
@@ -103,7 +112,6 @@ fun AgentPanel(
                     selected.startFresh()
                 },
                 onSwitch = { draft ->
-                    dismissedAt = selected.endedAt
                     selected.handOver(draft.target, draft = draft)
                 },
                 onClose = { state.close(selected.sessionId) },

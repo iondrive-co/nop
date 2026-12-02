@@ -27,6 +27,7 @@ import java.time.Duration
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CompletableFuture
 import javax.swing.SwingUtilities
 
 /** Why a run stopped. Only [Exited] is the user simply quitting the TUI. */
@@ -264,12 +265,15 @@ class AgentSession(
      * Persisted before delivery, including a message in flight until its receipt is confirmed.
      */
     val inbox = androidx.compose.runtime.mutableStateListOf<AgentMessages.Held>().apply {
-        (AgentInboxStore.load(sessionId) ?: adoption?.first?.inbox).orEmpty().forEach { add(AgentMessages.Held.of(it)) }
+        (adoption?.first?.inbox ?: AgentInboxStore.load(sessionId)).orEmpty().forEach { add(AgentMessages.Held.of(it)) }
     }
     internal var inFlightMessage: AgentMessages.Held? = null
 
-    internal fun persistInbox() = AgentInboxStore.save(sessionId,
-        (listOfNotNull(inFlightMessage) + inbox).distinctBy { it.id }.map { it.record() })
+    internal fun persistInbox(done: (Throwable?) -> Unit = { error ->
+        if (error != null) Log.warn("could not save agent inbox $shortId: $error")
+    }) = AgentInboxStore.saveLater(sessionId, inboxRecords(), done)
+
+    private fun inboxRecords() = (listOfNotNull(inFlightMessage) + inbox).distinctBy { it.id }.map { it.record() }
 
     /**
      * What happened in this session, in a vocabulary neither vendor uses — which is what makes a
@@ -770,6 +774,8 @@ class AgentSession(
         // Whatever the last run had to own up to belongs to that run. A switch the user made by
         // hand should not arrive carrying an explanation of one nop made ten minutes ago.
         autoHandover = null
+        handoverError = null
+        run.follower?.start()
         if (wasStarted) {
             startTerminal(prevColors)
         }
@@ -846,29 +852,58 @@ class AgentSession(
         target: Account,
         reason: EndReason = EndReason.Switched,
         draft: HandoverDraft? = null,
-    ): Handoff.Written {
+    ): CompletableFuture<Handoff.Written> {
+        if (switching) return CompletableFuture.failedFuture(IllegalStateException("A handover is already in progress"))
+        val outgoing = run
+        val completion = CompletableFuture<Handoff.Written>()
         switching = true
         stopResumeWait()
-        run.session.killAndWait()
-        endRun(reason)
-        // The draft was shown while this run was still going, so the summary is built now, from
-        // everything up to the end, at the path the user's prompt already names. If something else
-        // took that name meanwhile, the summary goes to the next free one and the prompt follows it.
-        val at = draft?.path?.takeIf { Handoff.isAvailable(it) } ?: Handoff.nextPath(sessionId)
-        val written = Handoff.write(log, at)
-        val seed = draft?.prompt
-            ?.replace(draft.path.toAbsolutePath().toString(), written.path.toAbsolutePath().toString())
-            ?.takeIf { it.isNotBlank() }
-            ?: Handoff.seedPrompt(run.account.provider, written.path)
-        switchTo(
-            account = target,
-            seed = seed,
-            reason = reason,
-            seededFromHandoff = true,
-            handoffPath = written.path.toString(),
-        )
-        return written
+        handoverPending = true
+        handoverError = null
+        kotlin.concurrent.thread(isDaemon = true, name = "agent-handover") {
+            var transcriptDrained = false
+            val prepared = runCatching {
+                outgoing.session.killAndWait()
+                outgoing.follower?.stop()
+                transcriptDrained = true
+                // Build from everything the outgoing CLI wrote, including its last transcript records.
+                val at = draft?.path?.takeIf { Handoff.isAvailable(it) } ?: Handoff.nextPath(sessionId)
+                Handoff.write(log, at)
+            }
+            SwingUtilities.invokeLater {
+                if (run !== outgoing || outgoing.session.isDisposed) {
+                    completion.completeExceptionally(IllegalStateException("The outgoing tab is no longer open"))
+                    return@invokeLater
+                }
+                runCatching {
+                    if (transcriptDrained) outgoing.follower = null
+                    if (!outgoing.session.running) endRun(reason)
+                    val written = prepared.getOrThrow()
+                    val seed = draft?.prompt
+                        ?.replace(draft.path.toAbsolutePath().toString(), written.path.toAbsolutePath().toString())
+                        ?.takeIf { it.isNotBlank() }
+                        ?: Handoff.seedPrompt(outgoing.account.provider, written.path)
+                    switchTo(target, seed = seed, reason = reason, seededFromHandoff = true, handoffPath = written.path.toString())
+                    written
+                }.fold({ written ->
+                    handoverPending = false
+                    completion.complete(written)
+                }, { error ->
+                    switching = false
+                    handoverPending = false
+                    handoverError = error.message ?: error.javaClass.simpleName
+                    Log.warn("could not hand over agent $shortId: $error")
+                    completion.completeExceptionally(error)
+                })
+            }
+        }
+        return completion
     }
+
+    var handoverPending by mutableStateOf(false)
+        private set
+    var handoverError by mutableStateOf<String?>(null)
+        private set
 
     /**
      * What happens when the vendor says it will not continue.
@@ -1068,14 +1103,11 @@ class AgentSession(
 
     private fun autoHandOver(current: AgentRun, target: Account, hit: QuotaHit) {
         Log.info("${current.account.name} ran out; handing over to ${target.name} on ${target.model ?: DEFAULT_CHOICE}")
-        handOver(target, EndReason.Quota)
-        // After the switch, so the note describes a handover that has actually happened — and after
-        // [switchTo] has cleared it, which is what stops a previous one hanging over this run.
-        autoHandover = AutoHandover(
-            from = current.account.name,
-            to = target.name,
-            kind = hit.kind,
-        )
+        val switched = handOver(target, EndReason.Quota).thenAccept {
+            autoHandover = AutoHandover(from = current.account.name, to = target.name, kind = hit.kind)
+        }
+        // A synchronous quota check off the EDT can wait for its result.
+        if (!SwingUtilities.isEventDispatchThread()) switched.join()
     }
 
     /**
@@ -1099,6 +1131,7 @@ class AgentSession(
 
     /** Starts the same account again in this tab, resuming the vendor's own session where it left off. */
     fun reopen(resumeId: String? = run.nativeSessionId) {
+        if (handoverPending) return
         switchTo(account = authorizedAccount(), resumeId = resumeId, reason = EndReason.Switched)
     }
 
@@ -1112,6 +1145,7 @@ class AgentSession(
      * user does not want.
      */
     fun startFresh() {
+        if (handoverPending) return
         switchTo(account = authorizedAccount(), resumeId = null, reason = EndReason.Switched)
     }
 
@@ -1135,7 +1169,8 @@ class AgentSession(
      * strip in the same breath, so it never reaches this at all.
      */
     fun asOpenAgent(): Settings.OpenAgent? {
-        if (ended && run.endReason != EndReason.Killed) return null
+        // A restart during summary preparation can still reopen the outgoing conversation.
+        if (ended && !handoverPending && run.endReason != EndReason.Killed) return null
         val native = run.nativeSessionId.orEmpty()
         return Settings.OpenAgent(
             sessionId = sessionId,
@@ -1180,7 +1215,8 @@ class AgentSession(
 
     /** Set once [handOff] has given the run to the next nop. */
     @Volatile
-    private var handedOver = false
+    internal var handedOver = false
+        private set
 
     /**
      * Gives the running CLI to the next nop, which is about to take this process over (see
@@ -1222,7 +1258,7 @@ class AgentSession(
             baselineSha = baselineSha,
             ticket = agentTicket,
             selected = selected,
-            inbox = (listOfNotNull(inFlightMessage) + inbox).map { it.record() },
+            inbox = inboxRecords(),
             draftPending = current.session.draftPending,
             codexControlSocket = current.command.env[CodexLaunch.SOCKET_ENV],
             authorizedModel = current.modelAuthorization.choice?.model,
@@ -1415,6 +1451,7 @@ class AgentSession(
             title = account.name,
             adopted = adoption?.second,
             nopPrompts = NOP_PROMPTS,
+            clearsStartUpdates = account.provider == Provider.Antigravity,
             screenClearsStartUpdates = account.provider == Provider.OpenAI,
             prepareCommand = if (account.provider == Provider.Local && carried == null) {
                 { LocalModel.prepare(account, command) }
@@ -1584,7 +1621,7 @@ class AgentSession(
                     ),
                 )
             },
-        ).also { it.start() }
+        )
 
         // The tailer has to be stopped from the thread that notices the exit, not from whoever
         // happens to look at the session next: the last records are written on the way out. Guarded
@@ -1607,6 +1644,11 @@ class AgentSession(
         Provider.Anthropic, Provider.Local -> ClaudeTailer(account.homePath)
         Provider.OpenAI -> CodexTailer(account.homePath)
         Provider.Antigravity -> AntigravityTailer(account.homePath)
+    }
+
+    init {
+        // The follower can immediately post to the EDT. Publish it after the tab state is ready.
+        run.follower?.start()
     }
 
     companion object {

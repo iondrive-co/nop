@@ -17,6 +17,18 @@ import javax.swing.SwingUtilities
 
 class SynchronizedOutputTest {
     @Test
+    fun `a replayed erase does not postpone painting the first live output`() {
+        val output = SynchronizedOutput().apply { clearsStartUpdates = true }
+        output.replay(true)
+        output.eraseInDisplay(2)
+        assertTrue(output.active)
+        output.replay(false)
+        assertFalse(output.active)
+        output.eraseInDisplay(0)
+        assertTrue(output.active, "live erases still hold painting until the redraw finishes")
+    }
+
+    @Test
     fun `a growing conversation redraw keeps the same table rows visible`() = growingRedraw(false, 1)
 
     @Test

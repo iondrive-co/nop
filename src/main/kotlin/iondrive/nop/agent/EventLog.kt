@@ -276,7 +276,7 @@ class EventLog private constructor(val file: Path) : AutoCloseable {
         }
         val w = writer ?: return
         runCatching {
-            w.write(JSON.encodeToString(AgentEvent.serializer(), event))
+            w.write(JSON.encodeToString(eventSerializer, event))
             w.newLine()
             w.flush()
         }.onFailure { Log.warn("could not write to the agent session log $file: $it") }
@@ -307,7 +307,7 @@ class EventLog private constructor(val file: Path) : AutoCloseable {
             reader.lineSequence().firstNotNullOfOrNull { line ->
                 if ("\"user_message\"" !in line) return@firstNotNullOfOrNull null
                 val event = runCatching {
-                    JSON.decodeFromString(AgentEvent.serializer(), line)
+                    JSON.decodeFromString(eventSerializer, line)
                 }.getOrNull() as? AgentEvent.UserMessage
                 event?.text?.let(SessionTitle::fromPrompt)
             }
@@ -322,6 +322,7 @@ class EventLog private constructor(val file: Path) : AutoCloseable {
 
     companion object {
         private val JSON = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+        private val eventSerializer = AgentEvent.serializer()
 
         /** Maximum transcript prefix searched for its first timestamp. */
         private const val HEAD_LINES = 200
@@ -368,7 +369,7 @@ class EventLog private constructor(val file: Path) : AutoCloseable {
                 return bounded.bufferedReader().useLines { lines ->
                     consume(lines.filter { tag == null || tag in it }.mapNotNull { line ->
                         try {
-                            JSON.decodeFromString(AgentEvent.serializer(), line)
+                            JSON.decodeFromString(eventSerializer, line)
                         } catch (_: IllegalArgumentException) {
                             null
                         }
@@ -489,7 +490,7 @@ class EventLog private constructor(val file: Path) : AutoCloseable {
                             (firstPrompt != null || "\"user_message\"" !in line)
                         ) continue
                         val event = runCatching {
-                            JSON.decodeFromString(AgentEvent.serializer(), line)
+                            JSON.decodeFromString(eventSerializer, line)
                         }.getOrNull() ?: continue
                         when (event) {
                             is AgentEvent.SessionStarted -> {
@@ -636,7 +637,7 @@ class EventLog private constructor(val file: Path) : AutoCloseable {
                 Files.newBufferedReader(sessionsDir().resolve("$sessionId.jsonl")).use { reader ->
                     for (line in reader.lineSequence()) {
                         if ("\"run_started\"" !in line) continue
-                        val event = runCatching { JSON.decodeFromString(AgentEvent.serializer(), line) }
+                        val event = runCatching { JSON.decodeFromString(eventSerializer, line) }
                             .getOrNull() as? AgentEvent.RunStarted ?: continue
                         if (event.nativeSessionId == saved && event.transcriptPath != null) located = event
                     }

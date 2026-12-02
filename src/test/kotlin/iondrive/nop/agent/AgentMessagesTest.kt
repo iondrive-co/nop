@@ -8,6 +8,9 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
 import javax.swing.SwingUtilities
 
 /**
@@ -16,6 +19,46 @@ import javax.swing.SwingUtilities
  * asks it for a widget — so every tab here is asleep, which is itself one of the cases.
  */
 class AgentMessagesTest {
+    @Test
+    fun `the EDT keeps answering while a message waits for its durable receipt`(
+        @TempDir dir: Path,
+        @TempDir config: Path,
+    ) = withConfigRoot(config) {
+        val (from, to) = tabs(dir, "sender" to Provider.Anthropic, "recipient" to Provider.Anthropic)
+        onEdt { AgentMessages.setAutoDeliver(dir.toFile(), true) }
+        running(to)
+        val typed = typedHere()
+        val saving = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val responsive = CountDownLatch(1)
+        val originalWrite = AgentInboxStore.writeSnapshot
+        AgentInboxStore.writeSnapshot = { id, messages, root ->
+            if (id == to.sessionId) {
+                saving.countDown()
+                check(release.await(30, TimeUnit.SECONDS))
+            }
+            originalWrite(id, messages, root)
+        }
+        val send = FutureTask { AgentMessages.send(from, to.shortId, "Check the fixture") }
+        try {
+            SwingUtilities.invokeLater(send)
+            assertTrue(saving.await(15, TimeUnit.SECONDS))
+            SwingUtilities.invokeLater { responsive.countDown() }
+            assertTrue(responsive.await(15, TimeUnit.SECONDS), "a slow save must leave the EDT free")
+            val receipt = send.get(15, TimeUnit.SECONDS)
+            assertFalse(receipt.isDone)
+            assertTrue(typed.isEmpty())
+            release.countDown()
+            assertFalse(receipt.get(15, TimeUnit.SECONDS).isError)
+            assertEquals(1, typed.size)
+            assertEquals("Check the fixture", AgentInboxStore.load(to.sessionId)!!.single().body)
+            onEdt { typed.single().second(true) }
+        } finally {
+            release.countDown()
+            AgentInboxStore.writeSnapshot = originalWrite
+        }
+    }
+
     @Test
     fun `a message interrupted by handover stays queued for the replacement`(@TempDir dir: Path) {
         val (from, to) = tabs(dir, "sender" to Provider.Anthropic, "recipient" to Provider.Anthropic)
@@ -97,7 +140,7 @@ class AgentMessagesTest {
         onEdt { AgentMessages.deliver(to, held); AgentMessages.pump(System.currentTimeMillis() + 10_000) }
         assertEquals(1, typed.size)
         assertTrue(terminal.draftPending)
-        typed.single().second(true)
+        onEdt { typed.single().second(true) }
         assertTrue(terminal.draftPending, "control delivery must not send or clear a user's draft")
     }
 
@@ -152,6 +195,11 @@ class AgentMessagesTest {
     private fun <T> onEdt(block: () -> T): T {
         var out: Result<T>? = null
         SwingUtilities.invokeAndWait { out = runCatching(block) }
+        // A delivery may save its pending receipt, then enqueue a second write on acknowledgement.
+        repeat(2) {
+            assertTrue(AgentInboxStore.awaitWrites(15))
+            SwingUtilities.invokeAndWait {}
+        }
         return out!!.getOrThrow()
     }
 
@@ -186,7 +234,7 @@ class AgentMessagesTest {
     @Test
     fun `a message is held for the user, and nothing is typed until they deliver it`(@TempDir dir: Path) {
         val (from, to) = tabs(dir, "sender" to Provider.Anthropic, "recipient" to Provider.Antigravity)
-        val outcome = onEdt { AgentMessages.send(from, to.shortId, "hello") }
+        val outcome = onEdt { AgentMessages.send(from, to.shortId, "hello") }.get(15, TimeUnit.SECONDS)
         assertFalse(outcome.isError, outcome.text)
         assertTrue(outcome.text.startsWith("Held for the user"), outcome.text)
         val held = to.inbox.single()
@@ -226,9 +274,9 @@ class AgentMessagesTest {
         val listing = AgentMessages.listService(service).text
         assertTrue(recipient.shortId in listing)
         assertFalse(outsider.shortId in listing)
-        assertTrue(AgentMessages.sendService(service, outsider.shortId, "act").isError)
+        assertTrue(AgentMessages.sendService(service, outsider.shortId, "act").get(15, TimeUnit.SECONDS).isError)
         assertTrue(outsider.inbox.isEmpty())
-        val heldResult = onEdt { AgentMessages.sendService(service, recipient.shortId, "read the queue\u001b") }
+        val heldResult = onEdt { AgentMessages.sendService(service, recipient.shortId, "read the queue\u001b") }.get(15, TimeUnit.SECONDS)
         assertTrue(heldResult.text.startsWith("Held"))
         val held = recipient.inbox.single()
         assertFalse(held.approved)
@@ -241,12 +289,12 @@ class AgentMessagesTest {
         assertEquals(held.typed, AgentMessages.Held.of(held.record()).typed)
         onEdt { AgentMessages.setAutoDeliver(project.toFile(), true) }
         assertTrue(held.approved)
-        val sent = onEdt { AgentMessages.sendService(service, recipient.shortId, "next action") }
+        val sent = onEdt { AgentMessages.sendService(service, recipient.shortId, "next action") }.get(15, TimeUnit.SECONDS)
         assertTrue(sent.text.startsWith("Delivered"))
         assertTrue(recipient.inbox.last().approved)
         assertTrue("opened" in AgentMessages.waitReason(recipient)!!)
-        assertTrue(AgentMessages.sendService(service, recipient.shortId, " ").isError)
-        assertTrue(AgentMessages.sendService(service, recipient.shortId, "x".repeat(32_001)).isError)
+        assertTrue(AgentMessages.sendService(service, recipient.shortId, " ").get(15, TimeUnit.SECONDS).isError)
+        assertTrue(AgentMessages.sendService(service, recipient.shortId, "x".repeat(32_001)).get(15, TimeUnit.SECONDS).isError)
     }
 
     @Test
@@ -259,7 +307,7 @@ class AgentMessagesTest {
         val (stranger) = tabs(elsewhere, "stranger" to Provider.Antigravity)
         AgentMessages.sessions = { listOf(from, to, stranger) }
 
-        val before = onEdt { AgentMessages.send(from, to.shortId, "before") }
+        val before = onEdt { AgentMessages.send(from, to.shortId, "before") }.get(15, TimeUnit.SECONDS)
         assertTrue(before.text.startsWith("Held for the user"), before.text)
 
         // Turned on, what the project's tabs already hold from each other goes in too.
@@ -267,19 +315,19 @@ class AgentMessagesTest {
         assertTrue(to.inbox.single().approved)
         assertTrue(iondrive.nop.Settings.loadAgentAutoDeliver(project), "the choice is kept")
 
-        val after = onEdt { AgentMessages.send(from, to.shortId, "after") }
+        val after = onEdt { AgentMessages.send(from, to.shortId, "after") }.get(15, TimeUnit.SECONDS)
         assertTrue(after.text.startsWith("Delivered"), after.text)
         val held = to.inbox.last()
         assertTrue(held.approved)
 
         // Another project's tab is held all the same.
-        val foreign = onEdt { AgentMessages.send(stranger, to.shortId, "from outside") }
+        val foreign = onEdt { AgentMessages.send(stranger, to.shortId, "from outside") }.get(15, TimeUnit.SECONDS)
         assertTrue(foreign.text.startsWith("Held for the user"), foreign.text)
         assertFalse(to.inbox.last().approved)
 
         onEdt { AgentMessages.setAutoDeliver(project.toFile(), false) }
         assertFalse(iondrive.nop.Settings.loadAgentAutoDeliver(project))
-        assertTrue(onEdt { AgentMessages.send(from, to.shortId, "off again") }.text.startsWith("Held for the user"))
+        assertTrue(onEdt { AgentMessages.send(from, to.shortId, "off again") }.get(15, TimeUnit.SECONDS).text.startsWith("Held for the user"))
     }
 
     @Test
@@ -295,8 +343,8 @@ class AgentMessagesTest {
     @Test
     fun `a tab cannot message itself, and an empty message is refused`(@TempDir dir: Path) {
         val (me) = tabs(dir, "me" to Provider.OpenAI)
-        assertTrue(onEdt { AgentMessages.send(me, me.shortId, "hi") }.isError)
-        assertTrue(onEdt { AgentMessages.send(me, "me", "   ") }.isError)
+        assertTrue(onEdt { AgentMessages.send(me, me.shortId, "hi") }.get(15, TimeUnit.SECONDS).isError)
+        assertTrue(onEdt { AgentMessages.send(me, "me", "   ") }.get(15, TimeUnit.SECONDS).isError)
     }
 
     @Test
@@ -327,7 +375,7 @@ class AgentMessagesTest {
         val now = System.currentTimeMillis()
         assertEquals("the draft in its prompt is sent or cleared", AgentMessages.waitReason(to, now))
 
-        val sent = onEdt { AgentMessages.send(from, to.shortId, "auto message") }
+        val sent = onEdt { AgentMessages.send(from, to.shortId, "auto message") }.get(15, TimeUnit.SECONDS)
         assertTrue(sent.text.startsWith("Delivered"), sent.text)
         assertTrue("nop types it into that agent's prompt once the draft in its prompt is sent or cleared." in sent.text, sent.text)
         assertTrue(sent.text.lines().last().startsWith("message ${idOf(sent)} waiting: "), sent.text)
@@ -377,7 +425,7 @@ class AgentMessagesTest {
         running(to)
         val typed = typedHere()
 
-        val sent = onEdt { AgentMessages.send(from, to.shortId, "go") }
+        val sent = onEdt { AgentMessages.send(from, to.shortId, "go") }.get(15, TimeUnit.SECONDS)
         assertTrue(sent.text.startsWith("Delivered to \"recipient\""), sent.text)
         assertTrue("nop is typing it into that agent's prompt now." in sent.text, sent.text)
         assertFalse("draft" in sent.text, "its own text on the way in is no draft: ${sent.text}")
@@ -394,7 +442,7 @@ class AgentMessagesTest {
         assertTrue(onEdt { AgentMessages.status(from, "m00000000") }.isError)
 
         // A service follows its own the same way, and a CLI gone before the Enter is said so.
-        val fromService = onEdt { AgentMessages.sendService(service, to.shortId, "next") }
+        val fromService = onEdt { AgentMessages.sendService(service, to.shortId, "next") }.get(15, TimeUnit.SECONDS)
         AgentMessages.lastSubmitAt = 0L
         onEdt { AgentMessages.pump(System.currentTimeMillis() + AgentMessages.BETWEEN_SUBMITS_MS) }
         onEdt { typed.last().second(false) }
@@ -415,12 +463,12 @@ class AgentMessagesTest {
         val typed = typedHere()
         to.run.session.draftPending = true
 
-        val waiting = onEdt { AgentMessages.send(from, to.shortId, "after your draft") }
+        val waiting = onEdt { AgentMessages.send(from, to.shortId, "after your draft") }.get(15, TimeUnit.SECONDS)
         assertEquals(
             "message ${idOf(waiting)} waiting: in \"recipient\" (${to.shortId})'s inbox; it goes in once the draft in its prompt is sent or cleared",
             waiting.text.lines().last(),
         )
-        val held = onEdt { AgentMessages.send(stranger, to.shortId, "from outside") }
+        val held = onEdt { AgentMessages.send(stranger, to.shortId, "from outside") }.get(15, TimeUnit.SECONDS)
         assertTrue(held.text.startsWith("Held for the user"), held.text)
         assertTrue(held.text.lines().last().startsWith("message ${idOf(held)} held: "), held.text)
         val row = onEdt { AgentMessages.list(from) }.text.lines().single { to.shortId in it }
@@ -433,9 +481,9 @@ class AgentMessagesTest {
         val now = System.currentTimeMillis()
         onEdt { AgentMessages.pump(now) }
         assertEquals(1, typed.size)
-        val second = onEdt { AgentMessages.send(from, to.shortId, "second") }
+        val second = onEdt { AgentMessages.send(from, to.shortId, "second") }.get(15, TimeUnit.SECONDS)
         assertTrue("once nop has paused after typing in another message." in second.text, second.text)
-        val third = onEdt { AgentMessages.send(from, to.shortId, "third") }
+        val third = onEdt { AgentMessages.send(from, to.shortId, "third") }.get(15, TimeUnit.SECONDS)
         assertTrue("once the message ahead of it has gone in." in third.text, third.text)
 
         onEdt { AgentMessages.discard(to, to.inbox.first { !it.approved }) }

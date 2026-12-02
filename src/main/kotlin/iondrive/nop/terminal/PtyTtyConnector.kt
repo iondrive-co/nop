@@ -99,6 +99,9 @@ class PtyTtyConnector(
     private var replayReader: Reader? =
         replay?.takeIf { it.isNotEmpty() }?.let { InputStreamReader(ByteArrayInputStream(it), StandardCharsets.UTF_8) }
 
+    /** Read when the terminal starter is created, before the reader starts. */
+    internal val hasReplay: Boolean get() = replayReader != null
+
     override fun getName(): String = "pty"
 
     override fun read(buf: CharArray, offset: Int, length: Int): Int {

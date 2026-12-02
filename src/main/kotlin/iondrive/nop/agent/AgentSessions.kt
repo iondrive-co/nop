@@ -269,7 +269,7 @@ class AgentSessions {
         session.refreshActivity(session.run.tracker)
         _sessions.add(session)
         if (record.selected) selectedId = session.sessionId
-        if (session.inbox.isNotEmpty()) session.persistInbox()
+        session.persistInbox()
         pickerTabVisible = false
         return session
     }

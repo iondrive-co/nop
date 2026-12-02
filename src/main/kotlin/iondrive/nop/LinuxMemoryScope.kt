@@ -8,9 +8,11 @@ import java.nio.file.Path
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
-/** Keep the editor and embedded browser responsive when other desktop workloads are swapping. */
+/** Protect the editor and embedded browser from contention with background workloads. */
 internal object LinuxMemoryScope {
     private const val MEMORY_LOW = "3221225472" // 3 GiB of best-effort reclaim protection.
+    private const val UI_CPU_WEIGHT = "500"
+    private const val WORKLOAD_CPU_WEIGHT = "30"
     private const val SYSTEMD = "org.freedesktop.systemd1"
     private const val MANAGER = "$SYSTEMD.Manager"
     private const val BUSCTL = "/usr/bin/busctl"
@@ -59,6 +61,7 @@ internal object LinuxMemoryScope {
             }
         }
         managed = true
+        currentCgroup()?.takeIf(::owns)?.let(::ensureUiWeight)
         Log.info("memory: using ${currentCgroup()?.fileName} with swap disabled and 3 GiB MemoryLow")
         watch()
     }
@@ -78,9 +81,9 @@ internal object LinuxMemoryScope {
         }
         for attempt in 1 2 3 4; do
             manager AttachProcessesToUnit ssau "${'$'}unit" '' 1 "$$" 2>/dev/null ||
-                manager StartTransientUnit 'ssa(sv)a(sa(sv))' "${'$'}unit" fail 5 \
+                manager StartTransientUnit 'ssa(sv)a(sa(sv))' "${'$'}unit" fail 6 \
                     Description s 'nop terminal and project workloads' Slice s app.slice \
-                    Delegate b true CollectMode s inactive-or-failed PIDs au 1 "$$" 0 2>/dev/null
+                    Delegate b true CollectMode s inactive-or-failed CPUWeight t $WORKLOAD_CPU_WEIGHT PIDs au 1 "$$" 0 2>/dev/null
             for check in 1 2 3 4; do
                 IFS= read -r cgroup < /proc/self/cgroup
                 if [ "${'$'}{cgroup##*/}" = "${'$'}unit" ]; then exec "$@"; fi
@@ -92,12 +95,13 @@ internal object LinuxMemoryScope {
     """.trimIndent()
 
     private fun create(unit: String): String? = call(
-        "StartTransientUnit", "ssa(sv)a(sa(sv))", unit, "fail", "5",
+        "StartTransientUnit", "ssa(sv)a(sa(sv))", unit, "fail", "6",
         "Description", "s", "nop editor (PID $pid)",
         "Slice", "s", "app.slice",
         "PIDs", "au", "1", pid,
         "MemorySwapMax", "t", "0",
         "MemoryLow", "t", MEMORY_LOW,
+        "CPUWeight", "t", UI_CPU_WEIGHT,
         "0",
     )
 
@@ -116,7 +120,10 @@ internal object LinuxMemoryScope {
         // If CEF then creates it, it belongs to this UI PID and its new workload scopes stay separate.
         while (true) {
             Thread.sleep(5_000)
-            currentCgroup()?.takeIf(::owns)?.let(::ensureLimits)
+            currentCgroup()?.takeIf(::owns)?.let {
+                ensureLimits(it)
+                ensureUiWeight(it)
+            }
         }
     }
 
@@ -147,6 +154,21 @@ internal object LinuxMemoryScope {
         if (error == null && hasLimits(cgroup)) return true
         Log.warn("memory: could not protect $unit: ${error ?: "memory controller did not apply the limits"}")
         return false
+    }
+
+    private var reportedWeightFailure = false
+
+    private fun ensureUiWeight(cgroup: Path) {
+        if (read(cgroup, "cpu.weight") == UI_CPU_WEIGHT) return
+        val unit = cgroup.fileName.toString()
+        val error = call("SetUnitProperties", "sba(sv)", unit, "true", "1", "CPUWeight", "t", UI_CPU_WEIGHT)
+        if (error == null && read(cgroup, "cpu.weight") == UI_CPU_WEIGHT) {
+            reportedWeightFailure = false
+            Log.info("memory: set CPUWeight=$UI_CPU_WEIGHT on $unit")
+        } else if (!reportedWeightFailure) {
+            reportedWeightFailure = true
+            Log.warn("memory: could not raise UI priority on $unit: ${error ?: "CPU controller did not apply the weight"}")
+        }
     }
 
     private fun call(vararg args: String): String? = runCatching {
