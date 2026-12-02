@@ -94,6 +94,9 @@ internal const val MIN_SLACK_HEIGHT = 300
 internal const val MAX_SLACK_SIZE = 10000
 internal const val XPRA_TITLEBAR_MARGIN = 48
 
+/** Pointer travel before a move-bar drag is handed to the window manager. */
+private const val NATIVE_MOVE_SLOP_PX = 3f
+
 private val xpraSession by lazy { !GraphicsEnvironment.isHeadless() && X11ScreenCapture.isXpra() }
 
 @Serializable
@@ -663,12 +666,20 @@ private fun Modifier.windowDragMove(
                 val dragScreens = if (window != null) usableScreenBounds() else emptyList()
                 val topMargin = if (window != null && (xpraSession || window.insets.top == 0)) XPRA_TITLEBAR_MARGIN else 0
                 var lastLocal = down.position
+                var tryNative = window != null && startPointer != null
                 down.consume()
                 while (true) {
                     val event = awaitPointerEvent()
                     val change = event.changes.firstOrNull() ?: break
                     if (!change.pressed) break
                     change.consume()
+                    if (tryNative && window != null && (change.position - down.position).getDistance() >= NATIVE_MOVE_SLOP_PX) {
+                        // Let the window manager do the move: under Xpra it is the client desktop's
+                        // own WM, which knows the real monitors (see X11WindowMove).
+                        tryNative = false
+                        val at = MouseInfo.getPointerInfo()?.location ?: startPointer
+                        if (at != null && X11WindowMove.beginMove(window, at.x, at.y)) break
+                    }
                     if (window != null && startPointer != null && startWindow != null) {
                         val current = MouseInfo.getPointerInfo()?.location ?: continue
                         val targetX = startWindow.x + (current.x - startPointer.x)

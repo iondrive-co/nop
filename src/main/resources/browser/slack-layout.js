@@ -25,6 +25,28 @@
             grid-template-columns: minmax(0, 1fr) min(var(--nop-channel-width, 216px), 45%) !important;
             grid-template-areas: "p-view_contents--primary p-view_contents--sidebar" !important;
         }
+        /* A search or thread opens Slack's secondary pane. Slack then uses two rows (the channel
+           header over the channel body and the pane) and places the channel at columns 2-4 and the
+           pane at column 3 by line number, counting its sidebar as column 1. Without this the
+           channel lands in the sidebar's column and a row of blank space fills the bottom. Here the
+           columns are channel body | pane | sidebar, with the header spanning the first two. */
+        ${scope} .p-client_workspace__tabpanel[data-nop-channels-right]:has(.p-view_contents--secondary) {
+            grid-template-columns: minmax(0, 1fr) minmax(0, var(--ia4-layout-secondary-width, 40%))
+                min(var(--nop-channel-width, 216px), 45%) !important;
+            grid-template-rows: auto minmax(0, 1fr) !important;
+            grid-template-areas:
+                "p-view_contents--primary p-view_contents--secondary p-view_contents--sidebar"
+                "p-view_contents--primary p-view_contents--secondary p-view_contents--sidebar" !important;
+        }
+        ${scope} .p-client_workspace__tabpanel[data-nop-channels-right] .p-view_contents--primary.nested.p-view_contents--secondary-visible {
+            grid-area: 1 / 1 / 3 / 3 !important;
+        }
+        ${scope} .p-client_workspace__tabpanel[data-nop-channels-right] .p-view_contents--secondary.nested {
+            grid-area: 2 / 2 / 3 / 3 !important;
+        }
+        ${scope} .p-client_workspace__tabpanel[data-nop-channels-right]:has(.p-view_contents--secondary) .p-view_contents--sidebar {
+            grid-area: 1 / 3 / 3 / 4 !important;
+        }
         ${scope} .p-ia4_client__resizer--sidebar {
             left: auto !important;
             right: calc(min(var(--nop-channel-width, 216px), 45%) - 4px) !important;

@@ -148,6 +148,7 @@ internal object X11ScreenCapture {
             propReturn: PointerByReference,
         ): Int
         fun XFetchName(display: Pointer, window: NativeLong, nameReturn: PointerByReference): Int
+        fun XGetAtomName(display: Pointer, atom: NativeLong): Pointer?
         fun XSetErrorHandler(handler: XErrorHandler?): Pointer?
         fun XSetErrorHandler(handler: Pointer?): Pointer?
         fun XSync(display: Pointer, discard: Boolean): Int
@@ -174,6 +175,44 @@ internal object X11ScreenCapture {
                 lib.XCloseDisplay(dpy)
             }
         }.getOrDefault(false)
+    }
+
+    /**
+     * Names of the atoms in the root window's atom-list [property] (such as `_NET_SUPPORTED`), or an
+     * empty set when it is missing or there is no X display.
+     */
+    fun rootAtomListNames(property: String): Set<String> {
+        val lib = x11 ?: return emptySet()
+        return runCatching {
+            val dpy = lib.XOpenDisplay(null) ?: return emptySet()
+            try {
+                val atom = lib.XInternAtom(dpy, property, false)
+                if (atom.toLong() == 0L) return emptySet()
+                val actualType = NativeLongByReference()
+                val actualFormat = IntArray(1)
+                val nitems = NativeLongByReference()
+                val bytesAfter = NativeLongByReference()
+                val propRef = PointerByReference()
+                val ret = lib.XGetWindowProperty(
+                    dpy, lib.XDefaultRootWindow(dpy), atom, 0, 4096, false, NativeLong(4L), // XA_ATOM
+                    actualType, actualFormat, nitems, bytesAfter, propRef,
+                )
+                val prop = propRef.value
+                if (ret != 0 || prop == null) return emptySet()
+                try {
+                    if (actualFormat[0] != 32) return emptySet()
+                    (0 until nitems.value.toInt()).mapNotNull { i ->
+                        val value = if (NativeLong.SIZE == 8) prop.getLong(8L * i) else prop.getInt(4L * i).toLong()
+                        val name = lib.XGetAtomName(dpy, NativeLong(value)) ?: return@mapNotNull null
+                        try { name.getString(0) } finally { lib.XFree(name) }
+                    }.toSet()
+                } finally {
+                    lib.XFree(prop)
+                }
+            } finally {
+                lib.XCloseDisplay(dpy)
+            }
+        }.getOrDefault(emptySet())
     }
 
     /**

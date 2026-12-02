@@ -148,14 +148,16 @@ fun AgentExitPanel(
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.padding(top = 4.dp),
             )
-            HandoverProviderList(
-                accounts = handoverAccounts,
-                readings = readings,
-                modelsFor = modelsFor,
-                actionLabel = "Switch",
-                onHandOver = { target -> run.exitDraft = session.handoverDraft(target) },
-                onUpdateAccount = onUpdateAccount,
-            )
+            key(session.id) {
+                HandoverProviderList(
+                    accounts = handoverAccounts,
+                    readings = readings,
+                    modelsFor = modelsFor,
+                    actionLabel = "Switch",
+                    onHandOver = { target -> run.exitDraft = session.handoverDraft(target) },
+                    onUpdateAccount = onUpdateAccount,
+                )
+            }
         }
     }
 }

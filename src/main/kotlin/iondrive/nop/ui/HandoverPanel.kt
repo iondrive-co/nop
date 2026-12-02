@@ -25,7 +25,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -114,16 +113,6 @@ fun HandoverProviderList(
     onUpdateAccount: ((Account) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    val selectedModels = remember(accounts) {
-        mutableStateMapOf<String, String>().apply {
-            accounts.forEach { put(it.name, it.model ?: DEFAULT_CHOICE) }
-        }
-    }
-    val selectedReasoning = remember(accounts) {
-        mutableStateMapOf<String, String>().apply {
-            accounts.forEach { put(it.name, it.reasoning ?: DEFAULT_CHOICE) }
-        }
-    }
     var openDropdown by remember { mutableStateOf<Pair<String, AgentChoice>?>(null) }
 
     Column(
@@ -134,31 +123,31 @@ fun HandoverProviderList(
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         accounts.forEach { account ->
-            key(account.name) {
+            key(account.name, account.provider, account.home) {
+                // An account refresh can change the defaults while the user is choosing a handover.
+                var modelOverride by remember { mutableStateOf<String?>(null) }
+                var reasoningOverride by remember { mutableStateOf<String?>(null) }
+                fun target() = account.copy(
+                    model = (modelOverride ?: account.model)?.takeUnless { it == DEFAULT_CHOICE },
+                    reasoning = (reasoningOverride ?: account.reasoning)?.takeUnless { it == DEFAULT_CHOICE },
+                )
                 // Not remembered: the live list can arrive after the panel is drawn.
                 val availableModels = modelOptionsFor(account, modelsFor(account))
-                val currentModel = selectedModels[account.name] ?: account.model ?: DEFAULT_CHOICE
-                val currentReasoning = selectedReasoning[account.name] ?: account.reasoning ?: DEFAULT_CHOICE
-                val target = account.copy(
-                    model = currentModel.takeIf { it != DEFAULT_CHOICE },
-                    reasoning = currentReasoning.takeIf { it != DEFAULT_CHOICE },
-                )
                 HandoverProviderCard(
                     account = account,
                     reading = readings[account.name],
                     models = availableModels,
-                    selectedModel = currentModel,
+                    selectedModel = modelOverride ?: account.model ?: DEFAULT_CHOICE,
                     onSelectModel = { chosen ->
-                        selectedModels[account.name] = chosen
+                        modelOverride = chosen
                         openDropdown = null
-                        val updated = target.copy(model = chosen.takeIf { it != DEFAULT_CHOICE })
-                        onUpdateAccount?.invoke(updated)
+                        onUpdateAccount?.invoke(target())
                     },
-                    selectedReasoning = currentReasoning,
+                    selectedReasoning = reasoningOverride ?: account.reasoning ?: DEFAULT_CHOICE,
                     onSelectReasoning = { chosen ->
-                        selectedReasoning[account.name] = chosen
+                        reasoningOverride = chosen
                         openDropdown = null
-                        onUpdateAccount?.invoke(target.copy(reasoning = chosen.takeIf { it != DEFAULT_CHOICE }))
+                        onUpdateAccount?.invoke(target())
                     },
                     openDropdown = openDropdown?.takeIf { it.first == account.name }?.second,
                     onToggleDropdown = { choice ->
@@ -166,7 +155,7 @@ fun HandoverProviderList(
                         openDropdown = if (openDropdown == next) null else next
                     },
                     actionLabel = actionLabel,
-                    onAction = { onHandOver(target) },
+                    onAction = { onHandOver(target()) },
                     canAct = account.provider != Provider.Local || readings[account.name]?.asOf != null,
                 )
             }
@@ -394,12 +383,17 @@ fun HandoverPromptEditor(
     LaunchedEffect(state) {
         snapshotFlow { state.text.toString() }.drop(1).collect { edit(it) }
     }
+    val target = draft.target
+    val details = listOfNotNull(
+        target.provider.label,
+        if (target.provider == Provider.Local) null else target.model ?: DEFAULT_CHOICE,
+    ).joinToString(" · ")
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(
-            "Prompt for ${draft.target.name} (${draft.target.provider.label}):",
+            "Prompt for ${target.name} ($details)",
             color = AgentMuted,
             fontWeight = FontWeight.SemiBold,
         )

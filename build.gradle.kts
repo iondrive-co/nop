@@ -206,10 +206,13 @@ compose.desktop {
     application {
         mainClass = "iondrive.nop.MainKt"
         // WindowClass sets AWT's X11 window class from NOP_WM_CLASS, through a private field.
-        jvmArgs += listOf("--add-opens=java.desktop/sun.awt.X11=ALL-UNNAMED")
+        // X11WindowMove takes the AWT lock (SunToolkit, in sun.awt) and uses XlibWrapper.
+        jvmArgs += listOf(
+            "--add-opens=java.desktop/sun.awt.X11=ALL-UNNAMED",
+            "--add-opens=java.desktop/sun.awt=ALL-UNNAMED",
+        )
         if (System.getProperty("os.name").startsWith("Mac")) {
             jvmArgs += listOf(
-                "--add-opens=java.desktop/sun.awt=ALL-UNNAMED",
                 "--add-opens=java.desktop/sun.lwawt=ALL-UNNAMED",
                 "--add-opens=java.desktop/sun.lwawt.macosx=ALL-UNNAMED",
             )

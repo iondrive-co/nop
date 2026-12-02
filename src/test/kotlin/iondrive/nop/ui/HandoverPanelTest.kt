@@ -1,15 +1,30 @@
 package iondrive.nop.ui
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.ImageComposeScene
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.unit.Density
 import iondrive.nop.agent.Account
 import iondrive.nop.agent.DEFAULT_CHOICE
 import iondrive.nop.agent.Provider
 import iondrive.nop.agent.UsageReading
 import iondrive.nop.agent.UsageWindow
+import java.awt.EventQueue
+import java.nio.file.Files
+import java.nio.file.Path
 import java.time.Duration
 import java.time.Instant
+import org.jetbrains.jewel.intui.standalone.theme.IntUiTheme
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
 
 class HandoverPanelTest {
 
@@ -148,5 +163,63 @@ class HandoverPanelTest {
         val result = handoverAccountsFor(current, listOf(other))
 
         assertEquals(listOf("claude-alpha", "codex"), result.map { it.name })
+    }
+
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test
+    fun `account refresh keeps the selected handover model and effort`(@TempDir home: Path) {
+        val config = account("codex-alpha", Provider.OpenAI, model = "model-cedar").copy(reasoning = "medium")
+        var accounts by mutableStateOf(listOf(config))
+        var selected: Account? = null
+        val cli = Files.createDirectories(home.resolve(".local/bin")).resolve(Provider.OpenAI.binary)
+        Files.createFile(cli).toFile().setExecutable(true)
+        val originalHome = System.getProperty("user.home")
+        System.setProperty("user.home", home.toString())
+        try {
+            onEdt {
+                val scene = ImageComposeScene(600, 380, Density(1f)) {
+                    IntUiTheme(isDark = false) {
+                        HandoverProviderList(
+                            accounts = accounts,
+                            readings = emptyMap(),
+                            modelsFor = { listOf("model-cedar", "model-juniper") },
+                            onHandOver = { selected = it },
+                        )
+                    }
+                }
+                try {
+                    scene.click("model-cedar")
+                    scene.click("model-juniper")
+                    scene.click("medium")
+                    scene.click("high")
+                    accounts = listOf(config.copy(resumeAfterReset = true))
+                    scene.click("Hand over")
+                    assertEquals(config.copy(model = "model-juniper", reasoning = "high", resumeAfterReset = true), selected)
+                } finally {
+                    scene.close()
+                }
+            }
+        } finally {
+            System.setProperty("user.home", originalHome)
+        }
+    }
+
+    @OptIn(ExperimentalComposeUiApi::class)
+    private fun ImageComposeScene.click(label: String) {
+        render().close()
+        val node = semanticsOwners.single().rootSemanticsNode.descendants().single {
+            it.config.getOrNull(SemanticsActions.OnClick) != null &&
+                it.config.getOrNull(SemanticsProperties.Text).orEmpty().any { text -> text.text == label }
+        }
+        assertTrue(checkNotNull(node.config[SemanticsActions.OnClick].action).invoke())
+    }
+
+    private fun SemanticsNode.descendants(): Sequence<SemanticsNode> =
+        sequenceOf(this) + children.asSequence().flatMap { it.descendants() }
+
+    private fun onEdt(block: () -> Unit) {
+        var result: Result<Unit>? = null
+        EventQueue.invokeAndWait { result = runCatching(block) }
+        result!!.getOrThrow()
     }
 }

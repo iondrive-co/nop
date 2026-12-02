@@ -268,14 +268,16 @@ fun AgentSessionBar(
                     onEdit = { text -> run.barDraft = run.barDraft?.copy(prompt = text) },
                 )
             } else {
-                HandoverProviderList(
-                    accounts = handoverAccounts,
-                    readings = readings,
-                    modelsFor = modelsFor,
-                    actionLabel = "Hand over",
-                    onHandOver = { target -> run.barDraft = session.handoverDraft(target) },
-                    onUpdateAccount = onUpdateAccount,
-                )
+                key(session.id) {
+                    HandoverProviderList(
+                        accounts = handoverAccounts,
+                        readings = readings,
+                        modelsFor = modelsFor,
+                        actionLabel = "Hand over",
+                        onHandOver = { target -> run.barDraft = session.handoverDraft(target) },
+                        onUpdateAccount = onUpdateAccount,
+                    )
+                }
             }
             Box(modifier = Modifier.padding(bottom = 2.dp))
         }
