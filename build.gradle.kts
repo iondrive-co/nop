@@ -265,7 +265,7 @@ compose.desktop {
             // it without a trace — see EndSignals.
             modules("java.se", "java.management", "java.compiler", "jdk.compiler", "java.net.http", "jdk.net", "jdk.jfr", "jdk.unsupported")
             packageName = "nop"
-            packageVersion = "2.0.1"
+            packageVersion = "2.0.2"
             description = "Desktop editor and change reviewer"
             vendor = "iondrive"
             copyright = "Copyright (c) 2026 iondrive. All rights reserved."
