@@ -1,9 +1,7 @@
 package iondrive.nop.agent
 
-import iondrive.nop.Log
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.nio.file.Files
 import java.nio.file.Path
@@ -116,7 +114,14 @@ object UsageBreakdown {
         }
     }
 
-    /** Computes the breakdown for all [accounts] within [scope]. */
+    /**
+     * What every transcript and session log has shown so far: see [UsageLedger]. Every caller
+     * shares it, so the second scope, the next poll and a reopened dialog read only what the
+     * files gained in between.
+     */
+    internal val ledger = UsageLedger()
+
+    /** Computes the breakdown for all [accounts] within [scope]. Blocking; reads transcripts. */
     fun compute(
         accounts: List<Account>,
         readings: Map<String, UsageReading>,
@@ -137,55 +142,68 @@ object UsageBreakdown {
 
         val currentStatsByAccount = mutableMapOf<String, MutableMap<String, MutableSessionStat>>()
         val historicalStatsByAccount = mutableMapOf<String, MutableMap<String, MutableSessionStat>>()
-        val seenNativeSessionIds = mutableSetOf<String>()
 
-        // 1. Scan nop sessions directory (~/.local/share/nop/agent/sessions)
-        if (Files.isDirectory(nopSessionsDir)) {
-            val sessionFiles = runCatching {
-                Files.list(nopSessionsDir).use { stream ->
-                    stream.filter {
-                        it.fileName.toString().endsWith(".jsonl") &&
-                            runCatching { Files.getLastModifiedTime(it).toMillis() }.getOrDefault(0L) >= historyCutoffMs
-                    }.toList()
+        synchronized(ledger) {
+            // 1. nop's own session logs: every run of every tab, whichever account it ran on.
+            val seenNativeIds = mutableSetOf<String>()
+            val logs = recentFiles(nopSessionsDir, 1, historyCutoffMs) { it.endsWith(".jsonl") }
+            ledger.retain(nopSessionsDir, logs.toSet())
+            for (file in logs) {
+                val entry = ledger.refresh(file, UsageLedger.Kind.NopLog) ?: continue
+                seenNativeIds += entry.nativeIds
+                val sessionId = file.fileName.toString().removeSuffix(".jsonl")
+                entry.forEachRow { account, model, tokens, turns, lastAt ->
+                    val windowStart = account?.let { windowStartsMs[it] } ?: return@forEachRow
+                    if (lastAt < historyCutoffMs) return@forEachRow
+                    val target = if (lastAt >= windowStart) currentStatsByAccount else historicalStatsByAccount
+                    target.getOrPut(account) { mutableMapOf() }
+                        .getOrPut(sessionId) {
+                            MutableSessionStat(sessionId, entry.projectPath, entry.title ?: entry.firstPrompt)
+                        }
+                        .add(model, tokens, turns, lastAt)
                 }
-            }.getOrDefault(emptyList())
-
-            for (file in sessionFiles) {
-                val sid = file.fileName.toString().removeSuffix(".jsonl")
-                parseNopSessionFile(
-                    file = file,
-                    sessionId = sid,
-                    windowStartsMs = windowStartsMs,
-                    historyCutoffMs = historyCutoffMs,
-                    currentStats = currentStatsByAccount,
-                    historicalStats = historicalStatsByAccount,
-                    seenNativeIds = seenNativeSessionIds,
-                )
             }
-        }
 
-        // 2. Scan native transcripts for Claude and Codex accounts to capture external/delegated workers
-        for (account in accounts) {
-            val startMs = windowStartsMs[account.name] ?: (now.toEpochMilli() - scope.duration.toMillis())
-            when (account.provider) {
-                Provider.Anthropic -> scanNativeClaudeTranscripts(
-                    account = account,
-                    windowStartMs = startMs,
-                    historyCutoffMs = historyCutoffMs,
-                    currentStats = currentStatsByAccount,
-                    historicalStats = historicalStatsByAccount,
-                    seenNativeIds = seenNativeSessionIds,
-                )
-                Provider.OpenAI -> scanNativeCodexRollouts(
-                    account = account,
-                    windowStartMs = startMs,
-                    historyCutoffMs = historyCutoffMs,
-                    currentStats = currentStatsByAccount,
-                    historicalStats = historicalStatsByAccount,
-                    seenNativeIds = seenNativeSessionIds,
-                )
-                Provider.Antigravity -> Unit // Handled via conversation_summaries.db
-                Provider.Local -> Unit
+            // 2. Native transcripts, for the work no nop tab drove (headless and delegated workers).
+            for (account in accounts) {
+                val startMs = windowStartsMs.getValue(account.name)
+                val stats = { id: String, entry: UsageLedger.Entry, title: String ->
+                    nativeStats(account.name, id, title, entry, startMs, historyCutoffMs, currentStatsByAccount, historicalStatsByAccount)
+                }
+                when (account.provider) {
+                    Provider.Anthropic -> {
+                        val root = account.homePath.resolve("projects")
+                        val read = mutableSetOf<Path>()
+                        for (file in recentFiles(root, 2, historyCutoffMs) { it.endsWith(".jsonl") }) {
+                            val nativeId = file.fileName.toString().removeSuffix(".jsonl")
+                            if (nativeId in seenNativeIds) continue
+                            val entry = ledger.refresh(file, UsageLedger.Kind.Claude) ?: continue
+                            read.add(file)
+                            stats(nativeId, entry, entry.firstPrompt ?: nativeId.take(8))
+                        }
+                        ledger.retain(root, read)
+                    }
+                    Provider.OpenAI -> {
+                        val root = account.homePath.resolve(".codex").resolve("sessions")
+                        val read = mutableSetOf<Path>()
+                        val files = recentFiles(root, 4, historyCutoffMs) { it.startsWith("rollout-") && it.endsWith(".jsonl") }
+                        for (file in files) {
+                            // A rollout's name ends with its thread id, so one a nop tab drove is
+                            // passed over without opening it.
+                            val stem = file.fileName.toString().removePrefix("rollout-").removeSuffix(".jsonl")
+                            if (stem.length > THREAD_ID_LENGTH && stem[stem.length - THREAD_ID_LENGTH - 1] == '-' &&
+                                stem.takeLast(THREAD_ID_LENGTH) in seenNativeIds
+                            ) continue
+                            val entry = ledger.refresh(file, UsageLedger.Kind.Codex) ?: continue
+                            read.add(file)
+                            val id = entry.threadId ?: stem
+                            if (id !in seenNativeIds) stats(id, entry, "Codex task $id")
+                        }
+                        ledger.retain(root, read)
+                    }
+                    Provider.Antigravity -> Unit // Handled via conversation_summaries.db
+                    Provider.Local -> Unit
+                }
             }
         }
 
@@ -238,6 +256,43 @@ object UsageBreakdown {
         return result
     }
 
+    /** A Codex thread id, the UUID that ends a rollout's file name. */
+    private const val THREAD_ID_LENGTH = 36
+
+    /** The files under [root], at most [depth] down, named to [accept] and modified since [sinceMs]. */
+    private fun recentFiles(root: Path, depth: Int, sinceMs: Long, accept: (String) -> Boolean): List<Path> {
+        if (!Files.isDirectory(root)) return emptyList()
+        return runCatching {
+            Files.walk(root, depth).use { stream ->
+                stream.filter {
+                    accept(it.fileName.toString()) &&
+                        runCatching { Files.getLastModifiedTime(it).toMillis() }.getOrDefault(0L) >= sinceMs
+                }.toList()
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    /** Adds one native transcript's turns to [account]'s current and historical sessions. */
+    private fun nativeStats(
+        account: String,
+        id: String,
+        title: String,
+        entry: UsageLedger.Entry,
+        windowStartMs: Long,
+        historyCutoffMs: Long,
+        currentStats: MutableMap<String, MutableMap<String, MutableSessionStat>>,
+        historicalStats: MutableMap<String, MutableMap<String, MutableSessionStat>>,
+    ) {
+        val current = MutableSessionStat(id, entry.projectPath, title)
+        val historical = MutableSessionStat(id, entry.projectPath, title)
+        entry.forEachRow { _, model, tokens, turns, lastAt ->
+            if (lastAt < historyCutoffMs) return@forEachRow
+            (if (lastAt >= windowStartMs) current else historical).add(model, tokens, turns, lastAt)
+        }
+        if (current.totalTokens > 0) currentStats.getOrPut(account) { mutableMapOf() }[id] = current
+        if (historical.totalTokens > 0) historicalStats.getOrPut(account) { mutableMapOf() }[id] = historical
+    }
+
     private class MutableSessionStat(
         val sessionId: String,
         var projectPath: String? = null,
@@ -247,314 +302,12 @@ object UsageBreakdown {
         var turnCount: Int = 0,
         var lastActiveAtMs: Long = 0L,
         val modelTokens: MutableMap<String, Long> = mutableMapOf(),
-    )
-
-    private fun parseNopSessionFile(
-        file: Path,
-        sessionId: String,
-        windowStartsMs: Map<String, Long>,
-        historyCutoffMs: Long,
-        currentStats: MutableMap<String, MutableMap<String, MutableSessionStat>>,
-        historicalStats: MutableMap<String, MutableMap<String, MutableSessionStat>>,
-        seenNativeIds: MutableSet<String>,
     ) {
-        var currentAccount: String? = null
-        var currentProvider: String? = null
-        var currentProject: String? = null
-        var sessionTitle: String? = null
-        var firstPrompt: String? = null
-
-        runCatching {
-            Files.newBufferedReader(file).use { reader ->
-                for (line in reader.lineSequence()) {
-                    if (line.isBlank()) continue
-
-                    if ("\"session_started\"" in line) {
-                        runCatching {
-                            val obj = json.parseToJsonElement(line).jsonObject
-                            if (obj["type"]?.jsonPrimitive?.content == "session_started") {
-                                currentProject = obj["projectPath"]?.jsonPrimitive?.content
-                            }
-                        }
-                    } else if ("\"run_started\"" in line) {
-                        runCatching {
-                            val obj = json.parseToJsonElement(line).jsonObject
-                            if (obj["type"]?.jsonPrimitive?.content == "run_started") {
-                                currentAccount = obj["account"]?.jsonPrimitive?.content
-                                currentProvider = obj["provider"]?.jsonPrimitive?.content
-                                obj["nativeSessionId"]?.jsonPrimitive?.content?.let { seenNativeIds.add(it) }
-                            }
-                        }
-                    } else if ("\"session_titled\"" in line) {
-                        runCatching {
-                            val obj = json.parseToJsonElement(line).jsonObject
-                            if (obj["type"]?.jsonPrimitive?.content == "session_titled") {
-                                sessionTitle = obj["title"]?.jsonPrimitive?.content
-                            }
-                        }
-                    } else if ("\"user_message\"" in line && firstPrompt == null) {
-                        runCatching {
-                            val obj = json.parseToJsonElement(line).jsonObject
-                            if (obj["type"]?.jsonPrimitive?.content == "user_message") {
-                                val text = obj["text"]?.jsonPrimitive?.content.orEmpty()
-                                firstPrompt = text.lineSequence().firstOrNull { it.isNotBlank() }?.take(80)
-                            }
-                        }
-                    } else if ("\"assistant_message\"" in line) {
-                        val acc = currentAccount ?: continue
-                        runCatching {
-                            val obj = json.parseToJsonElement(line).jsonObject
-                            if (obj["type"]?.jsonPrimitive?.content == "assistant_message") {
-                                val at = obj["at"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
-                                if (at >= historyCutoffMs) {
-                                    val usageObj = obj["usage"]?.jsonObject
-                                    val inTok = usageObj?.get("inputTokens")?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
-                                    val outTok = usageObj?.get("outputTokens")?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
-                                    val readTok = usageObj?.get("cacheReadTokens")?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
-                                    val createTok = usageObj?.get("cacheCreationTokens")?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
-                                    // Codex's input includes cache reads; Claude reports them separately.
-                                    val turnTok = inTok + outTok + if (currentProvider == "openai") 0L else readTok + createTok
-                                    val model = obj["model"]?.jsonPrimitive?.content ?: "unknown"
-
-                                    val winStart = windowStartsMs[acc] ?: historyCutoffMs
-                                    val targetMap = if (at >= winStart) currentStats else historicalStats
-                                    val accountMap = targetMap.getOrPut(acc) { mutableMapOf() }
-                                    val stat = accountMap.getOrPut(sessionId) {
-                                        MutableSessionStat(
-                                            sessionId = sessionId,
-                                            projectPath = currentProject,
-                                            title = sessionTitle ?: firstPrompt,
-                                        )
-                                    }
-                                    if (sessionTitle != null && stat.title == null) stat.title = sessionTitle
-                                    if (currentProject != null && stat.projectPath == null) stat.projectPath = currentProject
-                                    stat.totalTokens += turnTok
-                                    stat.turnCount += 1
-                                    stat.modelTokens[model] = (stat.modelTokens[model] ?: 0L) + turnTok
-                                    if (at > stat.lastActiveAtMs) stat.lastActiveAtMs = at
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private fun scanNativeClaudeTranscripts(
-        account: Account,
-        windowStartMs: Long,
-        historyCutoffMs: Long,
-        currentStats: MutableMap<String, MutableMap<String, MutableSessionStat>>,
-        historicalStats: MutableMap<String, MutableMap<String, MutableSessionStat>>,
-        seenNativeIds: MutableSet<String>,
-    ) {
-        val projectsDir = account.homePath.resolve("projects")
-        if (!Files.isDirectory(projectsDir)) return
-
-        val files = runCatching {
-            Files.walk(projectsDir, 2).use { stream ->
-                stream.filter {
-                    it.fileName.toString().endsWith(".jsonl") &&
-                        runCatching { Files.getLastModifiedTime(it).toMillis() }.getOrDefault(0L) >= historyCutoffMs
-                }.toList()
-            }
-        }.getOrDefault(emptyList())
-
-        for (file in files) {
-            val nativeId = file.fileName.toString().removeSuffix(".jsonl")
-            if (nativeId in seenNativeIds) continue
-
-            var projectPath: String? = null
-            var firstPrompt: String? = null
-
-            var currentTokens = 0L
-            var currentTurns = 0
-            var currentLastActive = 0L
-            val currentModelMap = mutableMapOf<String, Long>()
-
-            var histTokens = 0L
-            var histTurns = 0
-            var histLastActive = 0L
-            val histModelMap = mutableMapOf<String, Long>()
-
-            runCatching {
-                Files.newBufferedReader(file).use { reader ->
-                    for (line in reader.lineSequence()) {
-                        if ("\"type\":\"assistant\"" in line || "\"type\": \"assistant\"" in line) {
-                            val obj = json.parseToJsonElement(line).jsonObject
-                            val tsStr = obj["timestamp"]?.jsonPrimitive?.content
-                            val atMs = tsStr?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() } ?: 0L
-                            if (atMs >= historyCutoffMs) {
-                                val msg = obj["message"]?.jsonObject
-                                val model = msg?.get("model")?.jsonPrimitive?.content ?: "claude"
-                                val usage = msg?.get("usage")?.jsonObject
-                                val inTok = usage?.get("input_tokens")?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
-                                val outTok = usage?.get("output_tokens")?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
-                                val readTok = usage?.get("cache_read_input_tokens")?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
-                                val createTok = usage?.get("cache_creation_input_tokens")?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
-                                val tok = inTok + outTok + readTok + createTok
-
-                                if (projectPath == null) projectPath = obj["cwd"]?.jsonPrimitive?.content
-
-                                if (atMs >= windowStartMs) {
-                                    currentTokens += tok
-                                    currentTurns += 1
-                                    currentModelMap[model] = (currentModelMap[model] ?: 0L) + tok
-                                    if (atMs > currentLastActive) currentLastActive = atMs
-                                } else {
-                                    histTokens += tok
-                                    histTurns += 1
-                                    histModelMap[model] = (histModelMap[model] ?: 0L) + tok
-                                    if (atMs > histLastActive) histLastActive = atMs
-                                }
-                            }
-                        } else if (firstPrompt == null && ("\"type\":\"user\"" in line || "\"type\": \"user\"" in line)) {
-                            val obj = json.parseToJsonElement(line).jsonObject
-                            if (projectPath == null) projectPath = obj["cwd"]?.jsonPrimitive?.content
-                            val msg = obj["message"]?.jsonObject
-                            val content = msg?.get("content")?.jsonPrimitive?.content.orEmpty()
-                            firstPrompt = content.lineSequence().firstOrNull { it.isNotBlank() }?.take(80)
-                        }
-                    }
-                }
-            }
-
-            val title = firstPrompt ?: nativeId.take(8)
-
-            if (currentTokens > 0) {
-                val accountMap = currentStats.getOrPut(account.name) { mutableMapOf() }
-                accountMap[nativeId] = MutableSessionStat(
-                    sessionId = nativeId,
-                    projectPath = projectPath,
-                    title = title,
-                    totalTokens = currentTokens,
-                    turnCount = currentTurns,
-                    lastActiveAtMs = currentLastActive,
-                    modelTokens = currentModelMap,
-                )
-            }
-
-            if (histTokens > 0) {
-                val accountMap = historicalStats.getOrPut(account.name) { mutableMapOf() }
-                accountMap[nativeId] = MutableSessionStat(
-                    sessionId = nativeId,
-                    projectPath = projectPath,
-                    title = title,
-                    totalTokens = histTokens,
-                    turnCount = histTurns,
-                    lastActiveAtMs = histLastActive,
-                    modelTokens = histModelMap,
-                )
-            }
-        }
-    }
-
-    private fun scanNativeCodexRollouts(
-        account: Account,
-        windowStartMs: Long,
-        historyCutoffMs: Long,
-        currentStats: MutableMap<String, MutableMap<String, MutableSessionStat>>,
-        historicalStats: MutableMap<String, MutableMap<String, MutableSessionStat>>,
-        seenNativeIds: MutableSet<String>,
-    ) {
-        val sessionsRoot = account.homePath.resolve(".codex").resolve("sessions")
-        if (!Files.isDirectory(sessionsRoot)) return
-
-        val files = runCatching {
-            Files.walk(sessionsRoot, 4).use { stream ->
-                stream.filter {
-                    it.fileName.toString().startsWith("rollout-") &&
-                        it.fileName.toString().endsWith(".jsonl") &&
-                        runCatching { Files.getLastModifiedTime(it).toMillis() }.getOrDefault(0L) >= historyCutoffMs
-                }.toList()
-            }
-        }.getOrDefault(emptyList())
-
-        for (file in files) {
-            var threadId: String? = null
-            var projectPath: String? = null
-            var currentModel = "codex"
-
-            var currentTokens = 0L
-            var currentTurns = 0
-            var currentLastActive = 0L
-            val currentModelMap = mutableMapOf<String, Long>()
-
-            var histTokens = 0L
-            var histTurns = 0
-            var histLastActive = 0L
-            val histModelMap = mutableMapOf<String, Long>()
-
-            runCatching {
-                Files.newBufferedReader(file).use { reader ->
-                    for (line in reader.lineSequence()) {
-                        if ("\"session_meta\"" in line) {
-                            val obj = json.parseToJsonElement(line).jsonObject
-                            val payload = obj["payload"]?.jsonObject
-                            threadId = payload?.get("id")?.jsonPrimitive?.content
-                            projectPath = payload?.get("cwd")?.jsonPrimitive?.content
-                        } else if ("\"turn_context\"" in line) {
-                            val obj = json.parseToJsonElement(line).jsonObject
-                            val payload = obj["payload"]?.jsonObject
-                            payload?.get("model")?.jsonPrimitive?.content?.let { currentModel = it }
-                        } else if ("\"token_count\"" in line) {
-                            val obj = json.parseToJsonElement(line).jsonObject
-                            val tsStr = obj["timestamp"]?.jsonPrimitive?.content
-                            val atMs = tsStr?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() } ?: 0L
-                            if (atMs >= historyCutoffMs) {
-                                val payload = obj["payload"]?.jsonObject
-                                val lastUsage = payload?.get("info")?.jsonObject?.get("last_token_usage")?.jsonObject
-                                val inTok = lastUsage?.get("input_tokens")?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
-                                val outTok = lastUsage?.get("output_tokens")?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
-                                // Codex input_tokens already includes cached_input_tokens.
-                                val tok = inTok + outTok
-
-                                if (atMs >= windowStartMs) {
-                                    currentTokens += tok
-                                    currentTurns += 1
-                                    currentModelMap[currentModel] = (currentModelMap[currentModel] ?: 0L) + tok
-                                    if (atMs > currentLastActive) currentLastActive = atMs
-                                } else {
-                                    histTokens += tok
-                                    histTurns += 1
-                                    histModelMap[currentModel] = (histModelMap[currentModel] ?: 0L) + tok
-                                    if (atMs > histLastActive) histLastActive = atMs
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            val id = threadId ?: file.fileName.toString().removePrefix("rollout-").removeSuffix(".jsonl")
-            if (id !in seenNativeIds) {
-                val title = "Codex task $id"
-                if (currentTokens > 0) {
-                    val accountMap = currentStats.getOrPut(account.name) { mutableMapOf() }
-                    accountMap[id] = MutableSessionStat(
-                        sessionId = id,
-                        projectPath = projectPath,
-                        title = title,
-                        totalTokens = currentTokens,
-                        turnCount = currentTurns,
-                        lastActiveAtMs = currentLastActive,
-                        modelTokens = currentModelMap,
-                    )
-                }
-                if (histTokens > 0) {
-                    val accountMap = historicalStats.getOrPut(account.name) { mutableMapOf() }
-                    accountMap[id] = MutableSessionStat(
-                        sessionId = id,
-                        projectPath = projectPath,
-                        title = title,
-                        totalTokens = histTokens,
-                        turnCount = histTurns,
-                        lastActiveAtMs = histLastActive,
-                        modelTokens = histModelMap,
-                    )
-                }
-            }
+        fun add(model: String, tokens: Long, turns: Int, at: Long) {
+            totalTokens += tokens
+            turnCount += turns
+            modelTokens[model] = (modelTokens[model] ?: 0L) + tokens
+            if (at > lastActiveAtMs) lastActiveAtMs = at
         }
     }
 

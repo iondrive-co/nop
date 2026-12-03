@@ -228,7 +228,10 @@ compose.desktop {
         // what was left, that garbage outlived the young generation and was promoted, and nop spent
         // its days in back-to-back full collections (2,300 of them, 207 s, in one session). 2 GB
         // gives it room to die young. A concurrent periodic collection lets G1 shrink the committed
-        // heap when the editor is quiet, even if it isn't allocating enough to trigger a collection.
+        // heap when the editor is quiet, even if it isn't allocating enough to trigger a collection,
+        // but G1 only gives back what is above MaxHeapFreeRatio, 70% free by default: a heap that
+        // grew to 1.4 GB for a burst stays there while 400 MB of it is in use. At 30% the quiet
+        // heap shrinks to about 1.4x what is live, and grows again as soon as a burst needs it.
         // String dedup reclaims the many identical strings the index produces (repeated file
         // paths, symbol names); it requires G1, which is already the default GC.
         // The native heap needs trimming as well. glibc keeps what a thread frees inside that
@@ -237,6 +240,7 @@ compose.desktop {
         // gigabytes resident long after it was freed. Trimming once a minute returns it.
         jvmArgs += listOf(
             "-Xmx2g", "-XX:G1PeriodicGCInterval=60000",
+            "-XX:MinHeapFreeRatio=10", "-XX:MaxHeapFreeRatio=30",
             "-XX:+UseStringDeduplication", "-XX:TrimNativeHeapInterval=60000",
         )
 

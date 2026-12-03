@@ -143,9 +143,13 @@ class WeeklyPace(private val file: () -> Path) {
          */
         internal fun estimateOf(sessionTokens: Long, session: Double, weekTokens: Long, weekly: Double): Double? {
             if (sessionTokens <= 0 || weekTokens < sessionTokens) return null
-            if (session < MIN_ESTIMATE_PERCENT || weekly < 1) return null
+            if (!canEstimate(session, weekly)) return null
             return (weekly / weekTokens) / (session / sessionTokens)
         }
+
+        /** Whether percents this size can give [estimateOf] an answer, before counting any tokens. */
+        internal fun canEstimate(session: Double, weekly: Double): Boolean =
+            session >= MIN_ESTIMATE_PERCENT && weekly >= 1
 
         /** Fewer session points than this and the rounding is most of the estimate. */
         private const val MIN_ESTIMATE_PERCENT = 5.0

@@ -321,10 +321,18 @@ object Usage {
     fun estimatePace(accounts: List<Account>, readings: Map<String, UsageReading>): Boolean {
         val wanting = accounts.filter { pace.wantsEstimate(it.name) }
         if (wanting.isEmpty() || UsageFixture.file != null) return false
+        // An account with no quota windows, or one too early in its session, has no estimate to
+        // give, and finding that out from its transcripts would cost a read of all of them.
+        val (able, unable) = wanting.partition { account ->
+            val reading = readings[account.name]
+            WeeklyPace.canEstimate(reading?.session?.percent ?: 0.0, reading?.weekly?.percent ?: 0.0)
+        }
+        for (account in unable) pace.estimate(account.name, null)
+        if (able.isEmpty()) return true
         val started = System.nanoTime()
-        val session = UsageBreakdown.compute(wanting, readings, UsageScope.Session5h)
-        val week = UsageBreakdown.compute(wanting, readings, UsageScope.Weekly7d)
-        for (account in wanting) {
+        val session = UsageBreakdown.compute(able, readings, UsageScope.Session5h)
+        val week = UsageBreakdown.compute(able, readings, UsageScope.Weekly7d)
+        for (account in able) {
             val reading = readings[account.name]
             val ratio = WeeklyPace.estimateOf(
                 sessionTokens = session[account.name]?.totalTokens ?: 0,

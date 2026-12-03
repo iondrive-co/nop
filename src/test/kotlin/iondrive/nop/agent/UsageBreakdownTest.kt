@@ -50,6 +50,53 @@ class UsageBreakdownTest {
     }
 
     @Test
+    fun `a Codex rollout a nop tab drove is passed over by its name`(@TempDir dir: Path) {
+        val now = Instant.parse("2033-04-18T12:00:00Z")
+        val codex = Account("sample-codex", Provider.OpenAI, dir.resolve("cx").toString())
+        val thread = "0c1d2e3f-4a5b-4c6d-8e7f-901a2b3c4d5e"
+        val logs = Files.createDirectories(dir.resolve("logs"))
+        Files.writeString(logs.resolve("tab.jsonl"), listOf(
+            """{"type":"run_started","account":"sample-codex","provider":"openai","nativeSessionId":"$thread"}""",
+            """{"type":"assistant_message","at":${now.toEpochMilli()},"model":"sample","usage":{"inputTokens":40,"outputTokens":2}}""",
+        ).joinToString("\n"))
+        val rollouts = Files.createDirectories(dir.resolve("cx/.codex/sessions/2033/04/18"))
+        // Its contents name another thread: only a rollout that was opened could count them.
+        Files.writeString(rollouts.resolve("rollout-2033-04-18T11-00-00-$thread.jsonl"), listOf(
+            """{"type":"session_meta","payload":{"id":"another-thread","cwd":"/workspace/scanner"}}""",
+            """{"type":"event_msg","timestamp":"2033-04-18T11:30:00Z","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":5000,"output_tokens":5}}}}""",
+        ).joinToString("\n"))
+        for (file in listOf(logs.resolve("tab.jsonl"), rollouts.resolve("rollout-2033-04-18T11-00-00-$thread.jsonl"))) {
+            Files.setLastModifiedTime(file, FileTime.from(now))
+        }
+        val result = UsageBreakdown.compute(listOf(codex), emptyMap(), UsageScope.Session5h, now, nopSessionsDir = logs)
+        assertEquals(42L, result.getValue(codex.name).totalTokens)
+    }
+
+    @Test
+    fun `turns appended between calls are counted once`(@TempDir dir: Path) {
+        val now = Instant.parse("2033-04-18T12:00:00Z")
+        val claude = Account("sample-claude", Provider.Anthropic, dir.resolve("cl").toString())
+        val logs = Files.createDirectories(dir.resolve("logs"))
+        val log = logs.resolve("tab.jsonl")
+        val turn = { at: Instant, tokens: Int ->
+            """{"type":"assistant_message","at":${at.toEpochMilli()},"model":"sample","usage":{"inputTokens":$tokens,"outputTokens":0}}"""
+        }
+        Files.writeString(log, """{"type":"run_started","account":"sample-claude","provider":"anthropic"}""" + "\n" +
+            turn(now.minusSeconds(3600), 100) + "\n")
+        Files.setLastModifiedTime(log, FileTime.from(now))
+        val first = UsageBreakdown.compute(listOf(claude), emptyMap(), UsageScope.Session5h, now, nopSessionsDir = logs)
+        assertEquals(100L, first.getValue(claude.name).totalTokens)
+
+        Files.writeString(log, turn(now.minusSeconds(60), 20) + "\n", java.nio.file.StandardOpenOption.APPEND)
+        Files.setLastModifiedTime(log, FileTime.from(now))
+        val week = UsageBreakdown.compute(listOf(claude), emptyMap(), UsageScope.Weekly7d, now, nopSessionsDir = logs)
+        val session = UsageBreakdown.compute(listOf(claude), emptyMap(), UsageScope.Session5h, now, nopSessionsDir = logs)
+        assertEquals(120L, week.getValue(claude.name).totalTokens)
+        assertEquals(120L, session.getValue(claude.name).totalTokens)
+        assertEquals(2, session.getValue(claude.name).totalSteps)
+    }
+
+    @Test
     fun testFormatModelName() {
         assertEquals("GPT-6 Astra", UsageBreakdown.formatModelName("gpt-6-astra"))
         assertEquals("GPT-6.1 Sol", UsageBreakdown.formatModelName("gpt-6.1-sol"))
@@ -113,6 +160,7 @@ class UsageBreakdownTest {
             accounts = listOf(account),
             readings = emptyMap(),
             scope = UsageScope.Session5h,
+            nopSessionsDir = tempDir.resolve("logs"),
         )
 
         assertTrue(result.containsKey("test-acct"))
