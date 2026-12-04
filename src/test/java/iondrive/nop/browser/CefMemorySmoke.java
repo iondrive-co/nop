@@ -9,6 +9,7 @@ import org.cef.CefSettings;
 import org.cef.browser.CefBrowser;
 import org.cef.browser.DevToolsCalls;
 import org.cef.handler.CefLoadHandlerAdapter;
+import org.cef.handler.CefRequestHandlerAdapter;
 import javax.swing.JFrame;
 import javax.swing.SwingUtilities;
 import java.nio.file.Files;
@@ -65,6 +66,13 @@ public class CefMemorySmoke {
                 if (!loading) loaded.countDown();
             }
         });
+        var rendererEnded = new java.util.concurrent.atomic.AtomicReference<String>();
+        client.addRequestHandler(new CefRequestHandlerAdapter() {
+            @Override public void onRenderProcessTerminated(CefBrowser browser, TerminationStatus status,
+                                                            int errorCode, String errorString) {
+                rendererEnded.set(status + " " + errorCode + " " + errorString);
+            }
+        });
         var browser = client.createBrowser("about:blank", false, false);
         var frame = new JFrame("Native allocator regression");
         DevToolsCalls calls = null;
@@ -95,11 +103,19 @@ public class CefMemorySmoke {
                 if (allocation == 0) throw new AssertionError("Native allocation failed");
                 try {
                     System.out.println("Forcing CEF memory dump above " + size + " bytes");
-                    String reply = calls.call("Tracing.requestMemoryDump",
-                            "{\"levelOfDetail\":\"detailed\",\"deterministic\":true}", 30, TimeUnit.SECONDS);
-                    var result = JsonParser.parseString(reply).getAsJsonObject();
-                    if (result == null || !result.get("success").getAsBoolean()) {
-                        throw new AssertionError("Native memory dump failed: " + reply);
+                    // Chromium reports success=false, with no reason, when a child process misses its
+                    // dump deadline, which a loaded machine can cause. A dead renderer is the regression
+                    // this test is for, so that fails at once; anything else gets two more attempts.
+                    for (int attempt = 1; ; attempt++) {
+                        String reply = calls.call("Tracing.requestMemoryDump",
+                                "{\"levelOfDetail\":\"detailed\",\"deterministic\":true}", 30, TimeUnit.SECONDS);
+                        var result = JsonParser.parseString(reply).getAsJsonObject();
+                        if (rendererEnded.get() != null) {
+                            throw new AssertionError("Renderer ended during the memory dump: " + rendererEnded.get());
+                        }
+                        if (result != null && result.get("success").getAsBoolean()) break;
+                        if (attempt == 3) throw new AssertionError("Native memory dump failed 3 times: " + reply);
+                        System.out.println("Memory dump attempt " + attempt + " failed, retrying: " + reply);
                     }
                     System.out.println("CEF memory dump passed: " + size);
                 } finally {

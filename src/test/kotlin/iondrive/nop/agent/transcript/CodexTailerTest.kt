@@ -306,6 +306,35 @@ class CodexTailerTest {
     }
 
     @Test
+    fun `long strings in a code-mode script are read on a small stack`() {
+        val tailer = CodexTailer(Path.of("/nowhere"))
+        // 32k characters with 4000 escaped quotes: far past what a per-character recursive match
+        // fits in a 512 KiB stack.
+        val escaped = "word \\\"quoted\\\" ".repeat(2_000)
+        val plain = "word \"quoted\" ".repeat(2_000)
+        val cases = listOf(
+            Triple("text(await tools.exec_command({cmd:\"echo $escaped\"}));", "Bash", "command" to "echo $plain"),
+            Triple("text(await tools.exec_command({cmd:'echo $escaped'}));", "Bash", "command" to "echo $plain"),
+            Triple("text(await tools.exec_command({cmd:`echo $escaped`}));", "Bash", "command" to "echo $plain"),
+            Triple("text(await tools.web__run({q:\"$escaped\"}));", "WebSearch", "query" to plain),
+            Triple("text(await tools.view_image({path:\"/tmp/$escaped\"}));", "Read", "file_path" to "/tmp/$plain"),
+        )
+        for ((code, tool, arg) in cases) {
+            val line = """{"type":"response_item","timestamp":"2026-09-15T00:00:01.000Z","payload":""" +
+                """{"type":"custom_tool_call","call_id":"c1","name":"exec","input":""" +
+                kotlinx.serialization.json.JsonPrimitive(code).toString() + "}}"
+            var result: Result<List<AgentEvent>>? = null
+            val thread = Thread(null, { result = runCatching { tailer.parse(line) } }, "parse", 512L * 1024)
+            thread.start()
+            thread.join()
+
+            val events = result!!.getOrThrow()
+            val started = events.filterIsInstance<AgentEvent.ToolStarted>().single { it.tool == tool }
+            assertEquals(arg.second, started.args[arg.first], "$tool ${arg.first}")
+        }
+    }
+
+    @Test
     fun `custom_tool_call with apply_patch produces Write and Edit tool calls`() {
         val tailer = CodexTailer(Path.of("/nowhere"))
         val patch = "*** Begin Patch\\n*** Add File: docs/new.md\\n+new content\\n*** Update File: src/main.kt\\n-old\\n+new\\n*** Delete File: old.txt\\n"

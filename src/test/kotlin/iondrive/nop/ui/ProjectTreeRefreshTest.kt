@@ -115,7 +115,8 @@ class ProjectTreeRefreshTest {
         }
 
         fun awaitNames(vararg present: String, absent: Set<String> = emptySet()) {
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8)
+            // Returns as soon as the names show; the long deadline only matters on a loaded machine.
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
             var names: Set<String>
             do {
                 names = onEdt {

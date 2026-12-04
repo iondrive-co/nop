@@ -521,11 +521,15 @@ class CodexTailer(private val home: Path) : Tailer {
         val ADD_FILE_REGEX = Regex("""\*\*\*\s*Add File:\s*(.+)""")
         val UPDATE_FILE_REGEX = Regex("""\*\*\*\s*Update File:\s*(.+)""")
         val DELETE_FILE_REGEX = Regex("""\*\*\*\s*Delete File:\s*(.+)""")
-        val EXEC_CMD_REGEX = Regex("""["']?cmd["']?\s*:\s*"((?:[^"\\]|\\.)*)"""")
-        val EXEC_CMD_SQ_REGEX = Regex("""["']?cmd["']?\s*:\s*'((?:[^'\\]|\\.)*)'""")
-        val EXEC_CMD_BT_REGEX = Regex("""["']?cmd["']?\s*:\s*`((?:[^`\\]|\\.)*)`""")
-        val WEB_QUERY_REGEX = Regex("""["']?q["']?\s*:\s*["'`]((?:[^"'`\\]|\\.)*)["'`]""")
-        val WEB_URL_REGEX = Regex("""["']?(?:url|ref_id)["']?\s*:\s*["'`]((?:[^"'`\\]|\\.)*)["'`]""")
-        val VIEW_IMAGE_REGEX = Regex("""["']?(?:path|file_path)["']?\s*:\s*["'`]((?:[^"'`\\]|\\.)*)["'`]""")
+        // The quoted-string loops are possessive (`*+`). Java runs a greedy `(?:a|b)*` by recursing
+        // once per character, so a code-mode script with a long string overflows the stack; the
+        // possessive form runs as a plain loop. The alternatives start with different characters,
+        // so giving characters back could never produce a match, and the results are the same.
+        val EXEC_CMD_REGEX = Regex("""["']?cmd["']?\s*:\s*"((?:[^"\\]|\\.)*+)"""")
+        val EXEC_CMD_SQ_REGEX = Regex("""["']?cmd["']?\s*:\s*'((?:[^'\\]|\\.)*+)'""")
+        val EXEC_CMD_BT_REGEX = Regex("""["']?cmd["']?\s*:\s*`((?:[^`\\]|\\.)*+)`""")
+        val WEB_QUERY_REGEX = Regex("""["']?q["']?\s*:\s*["'`]((?:[^"'`\\]|\\.)*+)["'`]""")
+        val WEB_URL_REGEX = Regex("""["']?(?:url|ref_id)["']?\s*:\s*["'`]((?:[^"'`\\]|\\.)*+)["'`]""")
+        val VIEW_IMAGE_REGEX = Regex("""["']?(?:path|file_path)["']?\s*:\s*["'`]((?:[^"'`\\]|\\.)*+)["'`]""")
     }
 }
