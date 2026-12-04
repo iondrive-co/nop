@@ -13,14 +13,14 @@ import java.util.concurrent.TimeUnit
 
 class RestartTest {
     @Test
-    fun `Linux successors select the compatible renderer for a generic software request`() {
-        val request = mutableMapOf("SKIKO_RENDER_API" to "SOFTWARE")
+    fun `Linux successors take the direct renderer for a compatible software request`() {
+        val request = mutableMapOf("SKIKO_RENDER_API" to "SOFTWARE_COMPAT")
         LinuxSoftwareRendering.prepareEnvironment(request, linux = false)
-        assertEquals("SOFTWARE", request["SKIKO_RENDER_API"])
-        LinuxSoftwareRendering.prepareEnvironment(request, linux = true)
         assertEquals("SOFTWARE_COMPAT", request["SKIKO_RENDER_API"])
+        LinuxSoftwareRendering.prepareEnvironment(request, linux = true)
+        assertEquals("SOFTWARE_FAST", request["SKIKO_RENDER_API"])
 
-        for (renderer in listOf("OPENGL", "SOFTWARE_FAST", "SOFTWARE_COMPAT")) {
+        for (renderer in listOf("OPENGL", "SOFTWARE", "SOFTWARE_FAST")) {
             val explicit = mutableMapOf("SKIKO_RENDER_API" to renderer)
             LinuxSoftwareRendering.prepareEnvironment(explicit, linux = true)
             assertEquals(renderer, explicit["SKIKO_RENDER_API"])
