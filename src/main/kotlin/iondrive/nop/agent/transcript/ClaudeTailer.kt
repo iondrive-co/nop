@@ -199,11 +199,35 @@ class ClaudeTailer(private val configDir: Path) : Tailer {
                     ?.takeIf { it.isNotBlank() }
                     ?.let { AgentEvent.SessionTitled(it, at) },
             )
-            // Attachments are the CLI's own context injections, queue operations are its input
-            // buffer, and last-prompt is a copy of something already logged. None of them is
+            "attachment" -> listOfNotNull(queuedPrompt(record, at))
+            // Other attachments are the CLI's own context injections, queue operations are its
+            // input buffer, and last-prompt is a copy of something already logged. None of them is
             // anything the next provider needs to be told about.
             else -> emptyList()
         }
+    }
+
+    /**
+     * A prompt typed while the agent was working. The CLI hands it to the model mid-turn as a
+     * `queued_command` attachment and writes no `user` record for it, so without this the person's
+     * message is missing from the log, the summary view and every handoff built from them.
+     * Background-task notifications travel the same way under another `commandMode`; they are not
+     * anyone's words.
+     */
+    private fun queuedPrompt(record: JsonObject, at: Long): AgentEvent.UserMessage? {
+        val attachment = record["attachment"].obj() ?: return null
+        if (attachment["type"].str() != "queued_command") return null
+        if ((attachment["commandMode"].str() ?: "prompt") != "prompt") return null
+        val prompt = attachment["prompt"]
+        val text = prompt.str() ?: prompt.arr()?.mapNotNull { element ->
+            val block = element.obj() ?: return@mapNotNull null
+            when (block["type"].str()) {
+                "text" -> block["text"].str()
+                "image" -> "[Image]"
+                else -> null
+            }
+        }?.joinToString("\n")
+        return text?.takeIf { it.isNotBlank() }?.let { AgentEvent.UserMessage(it, at) }
     }
 
     private fun user(record: JsonObject, at: Long): List<AgentEvent> {
@@ -407,5 +431,24 @@ class ClaudeTailer(private val configDir: Path) : Tailer {
 
         /** Whether [file] is known to have been written by something other than the TUI. */
         fun writtenOutsideTui(file: Path): Boolean = entrypoint(file).let { it != null && it != INTERACTIVE }
+
+        /**
+         * The prompts typed mid-turn into the transcript at [file] from byte [from] on. Event logs
+         * written before the tailer read `queued_command` attachments lack them; this lets a reader
+         * of such a log put them back.
+         */
+        fun queuedPrompts(file: Path, from: Long = 0): List<AgentEvent.UserMessage> {
+            val parser = ClaudeTailer(file.parent ?: file)
+            return Files.newInputStream(file).use { input ->
+                input.skipNBytes(from.coerceIn(0, Files.size(file)))
+                input.bufferedReader().useLines { lines ->
+                    // A cheap prefilter; parse decides what is really a queued prompt.
+                    lines.filter { "\"queued_command\"" in it }
+                        .flatMap { parser.parse(it) }
+                        .filterIsInstance<AgentEvent.UserMessage>()
+                        .toList()
+                }
+            }
+        }
     }
 }

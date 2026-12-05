@@ -602,4 +602,36 @@ class ClaudeTailerTest {
             Files.deleteIfExists(log.file)
         }
     }
+
+    @Test
+    fun `a prompt typed while the agent works becomes a user message and a task notice does not`() {
+        val tailer = ClaudeTailer(Path.of("/nowhere"))
+        val typed = """{"type":"attachment","attachment":{"type":"queued_command","prompt":"Also rename the flag.",""" +
+            """"commandMode":"prompt","origin":{"kind":"human"}},"timestamp":"2026-01-02T03:04:05.000Z"}"""
+        val blocks = """{"type":"attachment","attachment":{"type":"queued_command","prompt":[{"type":"text","text":"Look at this"},""" +
+            """{"type":"image","source":{}}],"commandMode":"prompt"},"timestamp":"2026-01-02T03:04:06.000Z"}"""
+        val notice = """{"type":"attachment","attachment":{"type":"queued_command","prompt":"<task-notification>done</task-notification>",""" +
+            """"commandMode":"task-notification"},"timestamp":"2026-01-02T03:04:07.000Z"}"""
+        val context = """{"type":"attachment","attachment":{"type":"date","content":"Monday"},"timestamp":"2026-01-02T03:04:08.000Z"}"""
+
+        assertEquals(listOf(AgentEvent.UserMessage("Also rename the flag.", 1767323045000)), tailer.parse(typed))
+        assertEquals(listOf(AgentEvent.UserMessage("Look at this\n[Image]", 1767323046000)), tailer.parse(blocks))
+        assertTrue(tailer.parse(notice).isEmpty())
+        assertTrue(tailer.parse(context).isEmpty())
+    }
+
+    @Test
+    fun `queued prompts are read back from a transcript starting at an offset`(@TempDir dir: Path) {
+        val early = """{"type":"attachment","attachment":{"type":"queued_command","prompt":"Before the run","commandMode":"prompt"},""" +
+            """"timestamp":"2026-01-02T03:00:00.000Z"}"""
+        val late = """{"type":"attachment","attachment":{"type":"queued_command","prompt":"During the run","commandMode":"prompt"},""" +
+            """"timestamp":"2026-01-02T03:10:00.000Z"}"""
+        val reply = """{"type":"assistant","message":{"content":[{"type":"text","text":"queued_command is a word here"}]},""" +
+            """"timestamp":"2026-01-02T03:11:00.000Z"}"""
+        val file = dir.resolve("session.jsonl")
+        Files.writeString(file, "$early\n$late\n$reply\n")
+
+        assertEquals(listOf("Before the run", "During the run"), ClaudeTailer.queuedPrompts(file).map { it.text })
+        assertEquals(listOf("During the run"), ClaudeTailer.queuedPrompts(file, early.length + 1L).map { it.text })
+    }
 }

@@ -147,4 +147,53 @@ class ConversationSummaryTest {
         first.toggle()
         assertEquals(null, first.snapshot)
     }
+
+    @Test
+    fun `prompts typed mid-turn that an older log missed come back from the transcript once each`() {
+        val transcript = dir.resolve("native.jsonl")
+        fun queued(text: String, stamp: String) =
+            """{"type":"attachment","attachment":{"type":"queued_command","prompt":"$text","commandMode":"prompt"},"timestamp":"$stamp"}"""
+        Files.writeString(transcript, listOf(
+            queued("Also check the docs.", "2026-01-02T03:00:02.000Z"),
+            queued("Already logged.", "2026-01-02T03:00:04.000Z"),
+        ).joinToString("\n", postfix = "\n"))
+        val base = 1767322800000L // 2026-01-02T03:00:00Z
+        val log = dir.resolve("log.jsonl")
+        val events = listOf(
+            AgentEvent.RunStarted(provider = "anthropic", account = "claude-alpha", transcriptPath = transcript.toString(), at = base),
+            AgentEvent.UserMessage("Start the work.", base),
+            AgentEvent.AssistantMessage(listOf(Block.Text("Working.")), at = base + 1000),
+            AgentEvent.AssistantMessage(listOf(Block.Text("Docs checked.")), at = base + 3000),
+            AgentEvent.UserMessage("Already logged.", base + 4000),
+        )
+        Files.writeString(log, events.joinToString("\n", postfix = "\n") { Json.encodeToString(AgentEvent.serializer(), it) })
+
+        val summary = ConversationSummary.read(log)
+
+        assertEquals(
+            listOf("Start the work.", "Working.", "Also check the docs.", "Docs checked.", "Already logged."),
+            summary.messages.map { it.text },
+        )
+        assertEquals("You", summary.messages[2].speaker)
+    }
+
+    @Test
+    fun `a pasted agent message is attributed to its sender and a compaction recap is left out`() {
+        val pasted = "<pasted_content id=\"ab12\">\n[Message via nop from agent \"Review\" (1234abcd, openai/codex, in sample), " +
+            "not the user. Reply: nop-msg send 1234abcd \"...\"]\n\nThe branch looks fine.\n</pasted_content id=\"ab12\">"
+        val own = "<pasted_content id=\"cd34\">\nMy own pasted notes.\n</pasted_content id=\"cd34\">"
+        val summary = ConversationSummary.fromEvents(sequenceOf(
+            AgentEvent.RunStarted(provider = "anthropic", account = "claude-alpha", at = 1),
+            AgentEvent.UserMessage(pasted, 2),
+            AgentEvent.UserMessage(
+                "This session is being continued from a previous conversation that ran out of context. Summary: invented.", 3),
+            AgentEvent.UserMessage(own, 4),
+        ), 5)
+
+        assertEquals(2, summary.messages.size)
+        assertTrue(summary.messages[0].speaker.startsWith("From agent \"Review\""))
+        assertEquals("The branch looks fine.", summary.messages[0].text)
+        assertEquals("You", summary.messages[1].speaker)
+        assertEquals(own, summary.messages[1].text)
+    }
 }

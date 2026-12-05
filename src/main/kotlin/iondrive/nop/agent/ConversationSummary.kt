@@ -3,6 +3,7 @@ package iondrive.nop.agent
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import iondrive.nop.agent.transcript.ClaudeTailer
 import kotlinx.serialization.json.Json
 import java.io.FilterInputStream
 import java.nio.file.Files
@@ -27,9 +28,50 @@ data class ConversationSummary(
         private val contextOnly = Regex(
             """^<(environment_context|user_instructions|local-command-caveat|local-command-stdout|command-name)>[\s\S]*</\1>$""",
         )
+        private val pasteWrapper = Regex("""^<pasted_content id="[^"]*">\n([\s\S]*)\n</pasted_content(?: id="[^"]*")?>$""")
+
+        /** What Claude Code puts in a `user` record when it compacts: its own recap, not the person's words. */
+        private const val COMPACTION_SUMMARY =
+            "This session is being continued from a previous conversation that ran out of context."
 
         /** Reads only the bytes present on opening, so an active writer cannot extend the snapshot. */
-        fun read(file: Path): ConversationSummary = readEvents(file) { fromEvents(it) }
+        fun read(file: Path): ConversationSummary {
+            val length = Files.size(file)
+            val missing = queuedPromptsMissingFrom(file, length)
+            return readEvents(file, length) { fromEvents(if (missing.isEmpty()) it else mergeByTime(it, missing)) }
+        }
+
+        /**
+         * Prompts typed while a Claude run was working, which logs written before the tailer read
+         * them never got, taken back from that run's own transcript. A prompt the log already holds
+         * is not added twice.
+         */
+        private fun queuedPromptsMissingFrom(file: Path, length: Long): List<AgentEvent.UserMessage> {
+            val transcripts = linkedMapOf<String, Long>()
+            val logged = hashSetOf<String>()
+            readEvents(file, length) { events ->
+                for (event in events) when (event) {
+                    is AgentEvent.RunStarted -> if (event.provider == Provider.Anthropic.id && event.transcriptPath != null) {
+                        transcripts.putIfAbsent(event.transcriptPath, event.transcriptOffset)
+                    }
+                    is AgentEvent.UserMessage -> logged += event.text
+                    else -> Unit
+                }
+            }
+            return transcripts.flatMap { (path, offset) ->
+                runCatching { ClaudeTailer.queuedPrompts(Path.of(path), offset) }.getOrDefault(emptyList())
+            }.filter { it.text !in logged }.distinctBy { it.text to it.at }.sortedBy { it.at }
+        }
+
+        private fun mergeByTime(events: Sequence<AgentEvent>, extra: List<AgentEvent.UserMessage>): Sequence<AgentEvent> =
+            sequence {
+                var next = 0
+                for (event in events) {
+                    while (next < extra.size && extra[next].at <= event.at) yield(extra[next++])
+                    yield(event)
+                }
+                while (next < extra.size) yield(extra[next++])
+            }
 
         /** Command copying needs assistant text, without retaining the rest of a long conversation. */
         internal fun forEachAssistantText(file: Path, consume: (String) -> Unit) {
@@ -45,9 +87,8 @@ data class ConversationSummary(
             }
         }
 
-        private fun <T> readEvents(file: Path, consume: (Sequence<AgentEvent>) -> T): T {
+        private fun <T> readEvents(file: Path, length: Long = Files.size(file), consume: (Sequence<AgentEvent>) -> T): T {
             Files.newInputStream(file).use { input ->
-                val length = Files.size(file)
                 val bounded = object : FilterInputStream(input) {
                     var remaining = length
                     override fun read(): Int {
@@ -99,12 +140,15 @@ data class ConversationSummary(
                         if (text.isBlank() || contextOnly.matches(text) || text.startsWith("# AGENTS.md instructions for ")) continue
                         val handoffSeed = awaitingHandoffSeed && text.startsWith(Handoff.SEED_START)
                         awaitingHandoffSeed = false
-                        if (handoffSeed) continue
-                        val header = event.text.substringBefore('\n')
+                        if (handoffSeed || text.startsWith(COMPACTION_SUMMARY)) continue
+                        // nop types a message in as a paste, and a long one reaches the
+                        // transcript wrapped in the CLI's paste markers.
+                        val unwrapped = pasteWrapper.matchEntire(text)?.groupValues?.get(1) ?: event.text
+                        val header = unwrapped.substringBefore('\n')
                         if (header.startsWith(AgentMessages.ENVELOPE_START) && header.endsWith("]")) {
                             val sender = header.removePrefix(AgentMessages.ENVELOPE_START)
                                 .substringBefore(", not the user")
-                            val body = event.text.substringAfter('\n', "").trimStart('\n')
+                            val body = unwrapped.substringAfter('\n', "").trimStart('\n')
                             messages += Message("From $sender", body, false, event.at)
                         } else {
                             messages += Message("You", event.text, false, event.at)
