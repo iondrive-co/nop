@@ -161,7 +161,7 @@ class UserMessagesTest {
         val light = Color(250, 250, 250)
         val g = ContrastAdjustingGraphics2D(
             image.createGraphics(), settings,
-            fillColor = { _, color -> if (color == grey) settings.userMessageBackground else color },
+            fillColor = { _, _, color -> if (color == grey) settings.userMessageBackground else color },
         )
         g.color = grey
         g.fillRect(0, 0, 40, 10)

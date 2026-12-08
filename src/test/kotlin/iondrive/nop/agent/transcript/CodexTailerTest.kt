@@ -14,6 +14,7 @@ import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.FileTime
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * The Codex rollout reader, against an anonymised slice of real rollouts.
@@ -25,6 +26,84 @@ import java.nio.file.attribute.FileTime
  * readable by the other.
  */
 class CodexTailerTest {
+    @Test
+    fun `Codex distinguishes final replies from commentary across turns`() {
+        val messages = mutableListOf<CodexTailer.DisplayMessage>()
+        val tailer = CodexTailer(Path.of("/nowhere")) { messages += it }
+        fun replies() = messages.filter { it.final }.map { it.text }
+        tailer.parse(assistantReply("I’ll check the stockroom.", phase = "commentary"))
+        tailer.parse(assistantReply("There are **six** cases.\n\nTwo are reserved."))
+        val completion = tailer.parse(turnComplete("There are **six** cases.\n\nTwo are reserved.")).single()
+            as AgentEvent.AssistantMessage
+        assertTrue(completion.blocks.isEmpty())
+        tailer.parse(rollout("event_msg", """{"type":"user_message","message":"Please refresh the inventory."}"""))
+        tailer.parse(assistantReply("Checking the reservations.", phase = "commentary"))
+        tailer.parse(assistantReply(" "))
+        tailer.parse(turnComplete("Checking the reservations."))
+        tailer.parse(turnComplete(null))
+        tailer.parse(rollout("event_msg", """{"type":"task_complete","error":{"message":"Unavailable"},"last_agent_message":"A partial draft"}"""))
+        assertEquals(listOf("There are **six** cases.\n\nTwo are reserved."), replies())
+        assertEquals(listOf("I’ll check the stockroom.", "Checking the reservations."),
+            messages.filterNot { it.final }.map { it.text })
+
+        tailer.parse(turnComplete("Five cases remain."))
+        assertEquals(listOf("There are **six** cases.\n\nTwo are reserved.", "Five cases remain."), replies())
+    }
+
+    @Test
+    fun `restoring a reply reads complete records before the follower offset`(@TempDir tmp: Path) {
+        val replies = mutableListOf<String>()
+        val tailer = CodexTailer(tmp) { if (it.final) replies += it.text }
+        val file = tmp.resolve("rollout-example.jsonl")
+        val longReply = "The café inventory follows.\n" + "A box of tins.\n".repeat(5000)
+        val previous = listOf(turnComplete("Previous turn."), assistantReply(longReply), turnComplete(null))
+            .joinToString("\n", postfix = "\n")
+        val next = turnComplete("The next answer is read live.")
+        Files.writeString(file, previous + next + "\n")
+        val offset = previous.toByteArray().size.toLong()
+
+        val restored = tailer.restoreMessagePhases(file, offset + 5)
+        assertEquals(listOf("Previous turn.", longReply), restored.filter { it.final }.map { it.text })
+        tailer.parse(next)
+        assertEquals(listOf("The next answer is read live."), replies)
+        assertTrue(tailer.restoreMessagePhases(file, 0).isEmpty())
+    }
+
+    @Test
+    fun `restoring across a silent turn ignores its completion commentary`(@TempDir tmp: Path) {
+        val replies = mutableListOf<String>()
+        val tailer = CodexTailer(tmp) { if (it.final) replies += it.text }
+        val file = tmp.resolve("rollout-example.jsonl")
+        val progress = "Reviewing the afternoon schedule."
+        val priorReply = "The afternoon delivery is confirmed."
+        val openTurn = listOf(
+            turnComplete(priorReply),
+            rollout("event_msg", """{"type":"task_started"}"""),
+            assistantReply(progress, phase = "commentary"),
+        ).joinToString("\n", postfix = "\n")
+        val completion = turnComplete(progress)
+        Files.writeString(file, "$openTurn$completion\n")
+
+        val open = tailer.restoreMessagePhases(file, openTurn.toByteArray().size.toLong())
+        tailer.parse(completion)
+        assertTrue(replies.isEmpty())
+        val restored = tailer.restoreMessagePhases(file, Files.size(file))
+        assertEquals(listOf(CodexTailer.DisplayMessage(priorReply, true), CodexTailer.DisplayMessage(progress, false)), restored)
+        assertEquals(open, restored)
+    }
+
+    private fun assistantReply(text: String, phase: String = "final_answer"): String = rollout(
+        "response_item",
+        """{"type":"message","role":"assistant","phase":"$phase","content":[{"type":"output_text","text":${JsonPrimitive(text)}}]}""",
+    )
+
+    private fun turnComplete(text: String?): String = rollout(
+        "event_msg",
+        """{"type":"task_complete","last_agent_message":${JsonPrimitive(text)}}""",
+    )
+
+    private fun rollout(type: String, payload: String): String = """{"type":"$type","payload":$payload}"""
+
     @Test
     fun `finishing or interrupting a turn releases its unanswered async question`() {
         for (ending in listOf(

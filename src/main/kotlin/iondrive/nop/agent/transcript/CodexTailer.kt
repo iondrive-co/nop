@@ -14,6 +14,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
+import java.io.RandomAccessFile
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Instant
@@ -33,8 +34,14 @@ import java.util.concurrent.ConcurrentHashMap
  * `rate_limits`, which is the only place a Codex usage figure exists anywhere — see
  * [Usage][iondrive.nop.agent.Usage].
  */
-class CodexTailer(private val home: Path) : Tailer {
+class CodexTailer(
+    private val home: Path,
+    private val onMessage: (DisplayMessage) -> Unit = {},
+) : Tailer {
+    data class DisplayMessage(val text: String, val final: Boolean)
+
     private val json = Json { ignoreUnknownKeys = true }
+    private var phasedTurn = false
 
     /** Exec calls in flight, so an output can be paired with what started it. */
     private val callStartedAt = ConcurrentHashMap<String, Long>()
@@ -142,8 +149,22 @@ class CodexTailer(private val home: Path) : Tailer {
         val at = record["timestamp"].str()?.let(::epochMillis)
             ?: System.currentTimeMillis()
         val payload = record["payload"].obj() ?: return emptyList()
+        val type = record["type"].str()
+        recordReply(type, payload)?.let { reply ->
+            when (reply.boundary) {
+                TurnBoundary.Complete -> {
+                    if (!phasedTurn) reply.message?.let(onMessage)
+                    phasedTurn = false
+                }
+                TurnBoundary.Start, TurnBoundary.Abort -> phasedTurn = false
+                null -> {
+                    phasedTurn = true
+                    reply.message?.let(onMessage)
+                }
+            }
+        }
 
-        return when (record["type"].str()) {
+        return when (type) {
             "session_meta" -> {
                 sessionId = payload["id"].str() ?: sessionId
                 emptyList()
@@ -165,6 +186,107 @@ class CodexTailer(private val home: Path) : Tailer {
             else -> emptyList()
         }
     }
+
+    /** Resume and in-place restart skip the logged part of a rollout. Recover recent message phases. */
+    internal fun restoreMessagePhases(path: Path, offset: Long): List<DisplayMessage> {
+        phasedTurn = false
+        if (offset <= 0) return emptyList()
+        return runCatching {
+            RandomAccessFile(path.toFile(), "r").use {
+                val end = offset.coerceAtMost(it.length())
+                restoredMessages(recordsBefore(it, end), end <= RESTORE_BYTES)
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun restoredMessages(replies: Sequence<ReplyRecord>, reachedStart: Boolean): List<DisplayMessage> {
+        // Looking backward, a completion is only a candidate until its turn's earlier records
+        // show whether Codex gave the messages their own phases.
+        val messages = mutableListOf<DisplayMessage>()
+        var atTail = true
+        var phased = false
+        var completion: DisplayMessage? = null
+        for (reply in replies) {
+            if (reply.boundary == null) {
+                if (atTail) phasedTurn = true
+                phased = true
+                reply.message?.let(messages::add)
+            } else {
+                if (!phased) completion?.let(messages::add)
+                atTail = false
+                phased = false
+                completion = reply.message
+            }
+        }
+        if (reachedStart && !phased) completion?.let(messages::add)
+        return messages.asReversed()
+    }
+
+    /** Only the records that can describe a reply or bound its turn, from newest to oldest. */
+    private fun recordsBefore(file: RandomAccessFile, offset: Long): Sequence<ReplyRecord> = sequence {
+        val chunk = ByteArray(64 * 1024)
+        val floor = (offset - RESTORE_BYTES).coerceAtLeast(0)
+        var end = offset
+        // The first newline from the end tells us where the last complete record ends.
+        var lineEnd: Long? = null
+        while (end > floor) {
+            val start = (end - chunk.size).coerceAtLeast(floor)
+            val count = (end - start).toInt()
+            file.seek(start)
+            file.readFully(chunk, 0, count)
+            for (i in count - 1 downTo 0) {
+                val newline = chunk[i] == '\n'.code.toByte()
+                if (!newline && start + i != 0L) continue
+                val lineStart = start + i + if (newline) 1 else 0
+                val stop = lineEnd
+                lineEnd = start + i
+                if (stop == null || stop <= lineStart) continue
+                val length = (stop - lineStart).toInt()
+                val line = if (stop <= end) {
+                    chunk.decodeToString((lineStart - start).toInt(), (stop - start).toInt())
+                } else {
+                    file.seek(lineStart)
+                    ByteArray(length).also { file.readFully(it) }.decodeToString()
+                }
+                if (REPLY_RECORD_HINTS.none { it in line }) continue
+                val record = runCatching { json.parseToJsonElement(line).obj() }.getOrNull() ?: continue
+                val payload = record["payload"].obj() ?: continue
+                recordReply(record["type"].str(), payload)?.let { yield(it) }
+            }
+            end = start
+        }
+    }
+
+    private enum class TurnBoundary { Start, Complete, Abort }
+
+    /** A phased message, or a boundary that can carry an old-style reply. */
+    private data class ReplyRecord(val message: DisplayMessage? = null, val boundary: TurnBoundary? = null)
+
+    private fun recordReply(type: String?, payload: JsonObject): ReplyRecord? {
+        val kind = payload["type"].str()
+        val phase = payload["phase"].str()
+        if (type == "response_item" && kind == "message" && payload["role"].str() == "assistant" && phase != null) {
+            return phasedMessage(messageText(payload), phase)
+        }
+        if (type != "event_msg") return null
+        return when (kind) {
+            "agent_message" -> phase?.let { phasedMessage(payload["message"].str(), it) }
+            "task_started", "turn_started" -> ReplyRecord(boundary = TurnBoundary.Start)
+            "turn_aborted" -> ReplyRecord(boundary = TurnBoundary.Abort)
+            "task_complete" -> {
+                // With phases, Codex can still put commentary here when it ended without an answer.
+                val text = if (taskError(payload) == null) payload["last_agent_message"].str() else null
+                ReplyRecord(text?.takeIf(String::isNotBlank)?.let { DisplayMessage(it, true) }, TurnBoundary.Complete)
+            }
+            else -> null
+        }
+    }
+
+    private fun phasedMessage(text: String?, phase: String): ReplyRecord =
+        ReplyRecord(text?.takeIf(String::isNotBlank)?.let { DisplayMessage(it, phase == "final_answer") })
+
+    private fun taskError(payload: JsonObject): String? =
+        payload["error"].obj()?.get("message").str() ?: payload["error"].str()
 
     private fun responseItem(payload: JsonObject, at: Long): List<AgentEvent> =
         when (payload["type"].str()) {
@@ -308,7 +430,7 @@ class CodexTailer(private val home: Path) : Tailer {
             )
 
             "task_complete" -> {
-                val errorMsg = payload["error"].obj()?.get("message").str() ?: payload["error"].str()
+                val errorMsg = taskError(payload)
                 if (errorMsg != null) {
                     listOf(
                         AgentEvent.AssistantMessage(
@@ -509,6 +631,9 @@ class CodexTailer(private val home: Path) : Tailer {
         runCatching { Instant.parse(value).toEpochMilli() }.getOrNull()
 
     private companion object {
+        const val RESTORE_BYTES = 16L * 1024 * 1024
+        val REPLY_RECORD_HINTS = listOf("\"phase\"", "\"task_started\"", "\"turn_started\"", "\"task_complete\"", "\"turn_aborted\"")
+
         /**
          * Codex stamps a rollout's name from its own clock and files it under a dated directory, so
          * the file can read as a second or two older than the spawn that made it.

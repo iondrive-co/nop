@@ -10,13 +10,13 @@ import iondrive.nop.agent.transcript.ClaudeTailer
 import iondrive.nop.agent.transcript.CodexTailer
 import iondrive.nop.agent.transcript.LiveTranscripts
 import iondrive.nop.agent.transcript.RunContext
-import iondrive.nop.agent.transcript.Tailer
 import iondrive.nop.agent.transcript.TranscriptFollower
 import iondrive.nop.ipc.Handover
 import iondrive.nop.ipc.SingleInstance
 import iondrive.nop.terminal.Adopted
 import iondrive.nop.terminal.PtyHandoff
 import iondrive.nop.terminal.TerminalSession
+import iondrive.nop.terminal.CodexReplyHighlights
 import iondrive.nop.ui.TerminalTab
 import java.awt.Color
 import java.awt.GraphicsEnvironment
@@ -1478,6 +1478,7 @@ class AgentSession(
                 }
             },
         )
+        if (account.provider == Provider.OpenAI) terminal.codexReplyHighlights = CodexReplyHighlights()
         newRun = AgentRun(
             account, command, terminal, seededFromHandoff, tracker, conversationMissing,
             startedAt = carried?.let { Instant.ofEpochMilli(it.startedAt) } ?: Instant.now(),
@@ -1554,7 +1555,11 @@ class AgentSession(
                 }
             },
         )
-        val tailer = tailerFor(account)
+        val tailer = when (account.provider) {
+            Provider.Anthropic, Provider.Local -> ClaudeTailer(account.homePath)
+            Provider.OpenAI -> CodexTailer(account.homePath) { terminal.recordCodexMessage(it) }
+            Provider.Antigravity -> AntigravityTailer(account.homePath)
+        }
         newRun.follower = TranscriptFollower(
             tailer = tailer,
             run = context,
@@ -1595,6 +1600,7 @@ class AgentSession(
             // for a provider that names its own session — the id simply do not exist yet when the
             // CLI is launched. Everything that reads runs takes the last one.
             onLocated = { path, offset ->
+                if (tailer is CodexTailer) terminal.restoreCodexMessages(tailer.restoreMessagePhases(path, offset))
                 newRun.transcriptPath = path
                 val previous = newRun.nativeSessionId
                 newRun.nativeSessionId = tailer.nativeSessionId() ?: previous
@@ -1638,12 +1644,6 @@ class AgentSession(
             }
         }
         return newRun
-    }
-
-    private fun tailerFor(account: Account): Tailer = when (account.provider) {
-        Provider.Anthropic, Provider.Local -> ClaudeTailer(account.homePath)
-        Provider.OpenAI -> CodexTailer(account.homePath)
-        Provider.Antigravity -> AntigravityTailer(account.homePath)
     }
 
     init {

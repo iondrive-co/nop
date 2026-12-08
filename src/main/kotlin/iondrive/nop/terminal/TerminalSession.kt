@@ -9,6 +9,7 @@ import com.jediterm.terminal.ui.JediTermWidget
 import com.pty4j.PtyProcess
 import com.pty4j.PtyProcessBuilder
 import iondrive.nop.agent.AgentCommand
+import iondrive.nop.agent.transcript.CodexTailer
 import com.pty4j.unix.Pty
 import com.pty4j.unix.UnixPtyProcess
 import iondrive.nop.LinuxMemoryScope
@@ -216,6 +217,18 @@ class TerminalSession private constructor(
         }
     private val commandCopies = nopPrompts?.let { TerminalCommands() }
     private var commandHistory: CommandHistory? = null
+    internal var codexReplyHighlights: CodexReplyHighlights? = null
+
+    internal fun recordCodexMessage(message: CodexTailer.DisplayMessage) {
+        if (codexReplyHighlights?.record(message.text, message.final) == true) widget?.terminalPanel?.repaint()
+    }
+
+    internal fun restoreCodexMessages(messages: List<CodexTailer.DisplayMessage>) {
+        val highlights = codexReplyHighlights ?: return
+        highlights.clear()
+        for (message in messages) highlights.record(message.text, message.final)
+        widget?.terminalPanel?.repaint()
+    }
 
     /** Register disk history without reading it during restart's tab registration. */
     internal fun restoreCommandHistory(read: ((String) -> Unit) -> Unit) {
@@ -300,6 +313,7 @@ class TerminalSession private constructor(
         w.onBranchHere = onBranchHere
         (w.terminalPanel as NopTerminalPanel).apply {
             preserveScrollback = this@TerminalSession.preserveScrollback
+            codexReplyHighlights = this@TerminalSession.codexReplyHighlights
             synchronizedOutput.apply {
                 this.clearsStartUpdates = this@TerminalSession.clearsStartUpdates
                 this.screenClearsStartUpdates = this@TerminalSession.screenClearsStartUpdates

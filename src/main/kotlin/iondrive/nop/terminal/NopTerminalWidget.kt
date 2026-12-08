@@ -452,6 +452,7 @@ internal class NopTerminalPanel(
         }
         verticalScrollModel.addChangeListener { viewingHistory = verticalScrollModel.value < 0 }
         terminalTextBuffer.addModelListener {
+            if (codexReplyHighlights != null) replyBufferRevision.incrementAndGet()
             if (preserveScrollback && !synchronizedOutput.active && scrollbackPreserver.hasConfirmedViewportWipe) {
                 SwingUtilities.invokeLater { if (!disposed && !synchronizedOutput.active) wipeSettleTimer.restart() }
             }
@@ -687,6 +688,13 @@ internal class NopTerminalPanel(
      * [NopTerminalSettings.userMessageBackground].
      */
     var userMessages: UserMessages? = null
+    var codexReplyHighlights: CodexReplyHighlights? = null
+    private val replyBufferRevision = AtomicInteger()
+    private data class ReplyRows(
+        val bufferRevision: Int, val messageRevision: Int, val origin: Int, val height: Int, val cursor: Int,
+        val ranges: List<IntRange>,
+    )
+    private var replyRows: ReplyRows? = null
 
     /** The buffer row the cursor is on. The widget sets it, as the one holding the terminal. */
     var cursorRow: () -> Int = { Int.MIN_VALUE }
@@ -767,10 +775,54 @@ internal class NopTerminalPanel(
     private fun paintTerminal(g: Graphics) {
         val graphics = g as? Graphics2D ?: run { super.paintComponent(g); return }
         val clip = graphics.clip
+        val userFill = userMessages?.let(::UserRowFill)
+        val replies = codexReplyHighlights?.let(::FinalReplyFill)
+        val fill = if (userFill != null || replies != null) {
+            { y: Int, height: Int, color: Color -> replies?.fill(y, height, color) ?: userFill?.fill(y, color) ?: color }
+        } else null
         val wrapper = ContrastAdjustingGraphics2D(graphics, settings,
-            fillColor = userMessages?.let { UserRowFill(it)::fill },
+            fillColor = fill,
             paintClip = clip ?: Rectangle(0, 0, width, height))
         try { super.paintComponent(wrapper) } finally { graphics.clip = clip }
+        replies?.paintAccent(graphics)
+    }
+
+    private inner class FinalReplyFill(private val highlights: CodexReplyHighlights) {
+        private val background = settings.finalReplyBackground
+        private val bands by lazy { finalReplyRows(highlights) }
+        private val rowHeight get() = myCharSize.height
+
+        fun fill(y: Int, height: Int, color: Color): Color? {
+            if (rowHeight <= 0 || height != rowHeight || color != settings.bg) return null
+            return background.takeIf { bands.any { y / rowHeight in it } }
+        }
+
+        fun paintAccent(graphics: Graphics2D) {
+            if (rowHeight <= 0 || insetX <= 0 || bands.isEmpty()) return
+            val brush = graphics.create()
+            try {
+                brush.color = settings.finalReplyAccent
+                for (band in bands) brush.fillRect(0, band.first * rowHeight, minOf(3, insetX), band.count() * rowHeight)
+            } finally {
+                brush.dispose()
+            }
+        }
+    }
+
+    private fun finalReplyRows(highlights: CodexReplyHighlights): List<IntRange> {
+        val buffer = terminalTextBuffer
+        val origin = myClientScrollOrigin
+        val height = buffer.height
+        val cursor = cursorRow()
+        val bufferRevision = replyBufferRevision.get()
+        val messageRevision = highlights.revision
+        val cached = replyRows
+        if (cached != null && cached.bufferRevision == bufferRevision && cached.messageRevision == messageRevision &&
+            cached.origin == origin && cached.height == height && cached.cursor == cursor) return cached.ranges
+        val rows = UserMessages.rowsOf(buffer, settings.getDefaultStyle().background)
+        val ranges = highlights.find(rows, origin, origin + height, cursor).map { (it.first - origin)..(it.last - origin) }
+        replyRows = ReplyRows(bufferRevision, messageRevision, origin, height, cursor, ranges)
+        return ranges
     }
 
     /**
@@ -933,7 +985,7 @@ internal class NopTerminalCopyPasteHandler : DefaultTerminalCopyPasteHandler() {
  * restore [currentColor] after each character cluster, allowing Java 2D's XRender pipeline to
  * batch glyph runs rather than flushing and rebinding pictures per character.
  *
- * [fillColor] may swap the colour a rectangle is filled with, given its top edge: JediTerm fills
+ * [fillColor] may swap the colour a rectangle is filled with, given its top edge and height: JediTerm fills
  * each run of cells with its background before drawing the text over it, so this is where a row
  * can be given a background of nop's choosing. Text drawn on one is in the terminal's own colour:
  * whatever the program chose was chosen for the background it asked for.
@@ -944,7 +996,7 @@ internal open class ContrastAdjustingGraphics2D(
     internal var currentBg: Color = settings.bg,
     internal var currentColor: Color = delegate.color ?: settings.fg,
     internal var adjustedColor: Color = TerminalContrast.cachedEnsureContrast(currentColor, currentBg),
-    private val fillColor: ((y: Int, color: Color) -> Color)? = null,
+    private val fillColor: ((y: Int, height: Int, color: Color) -> Color)? = null,
     paintClip: Shape? = null,
 ) : Graphics2D() {
     // Character drawing may replace its own clip, but must stay inside Swing's repaint region.
@@ -989,8 +1041,8 @@ internal open class ContrastAdjustingGraphics2D(
     override fun getColor(): Color = currentColor
 
     override fun fillRect(x: Int, y: Int, width: Int, height: Int) {
-        val fill = fillColor?.invoke(y, currentColor) ?: currentColor
-        val swapped = fill != currentColor
+        val fill = fillColor?.invoke(y, height, currentColor) ?: currentColor
+        val swapped = fill != currentColor && currentColor != settings.bg
         if (width > 0 && height > 0 && (currentBg != fill || swappedBg != swapped)) {
             currentBg = fill
             swappedBg = swapped
@@ -1047,7 +1099,7 @@ internal open class ContrastAdjustingGraphics2D(
         val child = delegate.create(x, y, width, height) as Graphics2D
         return ContrastAdjustingGraphics2D(
             child, settings, currentBg, currentColor, adjustedColor,
-            fillColor?.let { fill -> { top: Int, color: Color -> fill(top + y, color) } },
+            fillColor?.let { fill -> { top: Int, height: Int, color: Color -> fill(top + y, height, color) } },
             if (paintBounds != null) child.clip else null,
         )
     }

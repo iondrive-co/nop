@@ -138,6 +138,12 @@ class NopTerminalSettings(
     val userMessageBackground: Color
         get() = if (isDark) Color(0x5C4813) else Color(0xFFDB80)
 
+    internal val finalReplyBackground: Color
+        get() = if (isDark) Color(0x263C33) else Color(0xDEEEE7)
+
+    internal val finalReplyAccent: Color
+        get() = if (isDark) Color(0x95BDB0) else Color(0x476F64)
+
     /**
      * Underline links whenever they're on screen, not just under the pointer (JediTerm's default),
      * so output that contains a URL advertises it as clickable without a hunt.
