@@ -1,16 +1,21 @@
 package iondrive.nop.agent
 
 import kotlinx.serialization.json.Json
+import com.sun.net.httpserver.HttpServer
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.condition.EnabledOnOs
 import org.junit.jupiter.api.condition.OS
 import org.junit.jupiter.api.io.TempDir
+import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 
 class CodexResetsTest {
     @Test
@@ -82,5 +87,94 @@ class CodexResetsTest {
             UUID.fromString(params["idempotencyKey"].str())
         }
         assertEquals(2, keys.distinct().size)
+    }
+
+    @Test
+    @EnabledOnOs(OS.LINUX, OS.MAC)
+    fun `a rate-limited Codex account keeps its last credits and bars, and a used credit is not offered again`(
+        @TempDir temp: Path,
+    ) {
+        // Lists one credit on its first read and refuses every read after; spends whatever it is asked to.
+        val binary = temp.resolve("codex-stub")
+        Files.writeString(binary, """#!/bin/sh
+            set -eu
+            IFS= read -r init
+            printf '%s\n' '{"id":1,"result":{}}'
+            IFS= read -r ready
+            IFS= read -r request
+            case "${'$'}request" in
+                *rateLimits/read*)
+                    if [ -e "${'$'}HOME/listed" ]; then
+                        printf '%s\n' '{"id":2,"error":{"code":-32000,"message":"usage limited"}}'
+                    else
+                        : > "${'$'}HOME/listed"
+                        printf '%s\n' '{"id":2,"result":{"rateLimitResetCredits":{"availableCount":1,"credits":[{"id":"credit-1","status":"available"}]}}}'
+                    fi ;;
+                *rateLimitResetCredit/consume*)
+                    printf '%s\n' "${'$'}request" >> "${'$'}HOME/consumed"
+                    printf '%s\n' '{"id":2,"result":{"outcome":"reset"}}' ;;
+            esac
+            if IFS= read -r unexpected; then :; fi
+        """.trimIndent())
+        check(binary.toFile().setExecutable(true))
+
+        val reads = AtomicInteger()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/wham/usage") { exchange ->
+            exchange.use {
+                if (reads.incrementAndGet() == 1) {
+                    val body = """{"rate_limit":{
+                        "primary_window":{"used_percent":20.0,"limit_window_seconds":18000,"reset_at":${Instant.now().epochSecond + 3_600}},
+                        "secondary_window":{"used_percent":100.0,"limit_window_seconds":604800,"reset_at":${Instant.now().epochSecond + 3 * 86_400}}
+                    }}""".toByteArray()
+                    it.sendResponseHeaders(200, body.size.toLong())
+                    it.responseBody.write(body)
+                } else {
+                    it.responseHeaders.set("Retry-After", "120")
+                    it.sendResponseHeaders(429, -1)
+                }
+            }
+        }
+        val home = Files.createDirectory(temp.resolve("sample"))
+        val account = Account("sample", Provider.OpenAI, home.toString())
+        Files.createDirectories(account.credentialFile.parent)
+        Files.writeString(account.credentialFile, """{"tokens":{"access_token":"sample-token"}}""")
+        server.start()
+        try {
+            Usage.codexUsageUrl = "http://127.0.0.1:${server.address.port}/wham/usage"
+            Usage.codexBinary = { binary }
+            val fresh = Usage.read(account)
+            assertEquals(true, fresh.looksSpent())
+            val offer = Usage.refreshCodexResets(account)!!.offers.single()
+            assertEquals("credit-1", offer.id)
+
+            // Opening the accounts dialog again: usage is rate-limited and the CLI will not list credits.
+            Usage.invalidate(account)
+            val kept = Usage.refreshCodexResets(account)!!
+            assertEquals(listOf(offer), kept.offers)
+            assertTrue(kept.stale)
+            val limited = Usage.read(account)
+            assertEquals("usage API rate-limited", limited.note)
+            assertEquals(fresh.session, limited.session)
+            assertEquals(fresh.weekly, limited.weekly)
+            assertEquals(listOf(offer), limited.resets!!.offers)
+
+            assertEquals(ResetOutcome(true, "Usage reset · no usage resets left"), Usage.claimCodexReset(account, offer))
+            assertNull(Usage.refreshCodexResets(account)!!.offers.singleOrNull())
+            // The bars drop the spent week the reset cleared rather than showing it until the next answer.
+            val afterClaim = Usage.read(account)
+            assertNull(afterClaim.session)
+            assertNull(afterClaim.weekly)
+            assertNull(afterClaim.looksSpent())
+            assertEquals("waiting for updated usage", afterClaim.note)
+            assertEquals("Waiting for updated resets", afterClaim.resets!!.none)
+
+            assertFalse(Usage.claimCodexReset(account, offer).ok)
+            assertEquals(1, Files.readAllLines(home.resolve("consumed")).size)
+            assertEquals(2, reads.get())
+        } finally {
+            Usage.clearAuthCache()
+            server.stop(0)
+        }
     }
 }

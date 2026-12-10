@@ -20,8 +20,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import iondrive.nop.agent.Account
-import iondrive.nop.agent.ClaudeResets
-import iondrive.nop.agent.CodexResets
 import iondrive.nop.agent.LimitResets
 import iondrive.nop.agent.Provider
 import iondrive.nop.agent.ResetOffer
@@ -90,7 +88,7 @@ internal fun ResetsPanel(resets: LimitResets?, onUse: suspend (ResetOffer) -> Re
                     onClick = { confirming = offer },
                 )
             }
-            if (confirmation == offer) ResetConfirm(offer, onUse = { use(offer) }, onCancel = { confirming = null })
+            if (confirmation == offer) ResetConfirm(offer, resets?.stale == true, onUse = { use(offer) }, onCancel = { confirming = null })
         }
         blocked.forEach { Text(it, color = AgentMuted) }
         if (offers.isEmpty() && blocked.isEmpty()) resets?.none?.let { Text(it, color = AgentMuted) }
@@ -101,7 +99,7 @@ internal fun ResetsPanel(resets: LimitResets?, onUse: suspend (ResetOffer) -> Re
 
 /** The question asked before [offer] is used: what it does, what it leaves, and whether it is early. */
 @Composable
-private fun ResetConfirm(offer: ResetOffer, onUse: () -> Unit, onCancel: () -> Unit) {
+private fun ResetConfirm(offer: ResetOffer, stale: Boolean, onUse: () -> Unit, onCancel: () -> Unit) {
     val border = if (JewelTheme.isDark) Color(0xFF4E5157) else Color(0xFFC9CCD6)
     Column(
         modifier = Modifier
@@ -113,6 +111,7 @@ private fun ResetConfirm(offer: ResetOffer, onUse: () -> Unit, onCancel: () -> U
         Text(confirmQuestion(offer))
         Text(confirmDetail(offer), color = AgentMuted)
         offer.early?.let { Text(it, color = ChangeColors.CONFLICT) }
+        if (stale) Text("Listed at the last check that got an answer · nop couldn't check again", color = ChangeColors.CONFLICT)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             DefaultButton(onClick = onUse) { Text("Use reset") }
             OutlinedButton(onClick = onCancel) { Text("Cancel") }
@@ -137,7 +136,7 @@ private val resetsInProgress = ConcurrentHashMap.newKeySet<Pair<Provider, Path>>
 /**
  * Spends [offer] for [account] through its provider, then reads the account's usage and resets again
  * so the dialog shows what the reset changed. Each provider call is made once; see
- * [ClaudeResets.claim] and [CodexResets.consume].
+ * [Usage.claimClaudeReset] and [Usage.claimCodexReset].
  */
 internal suspend fun useReset(
     account: Account,
@@ -151,11 +150,10 @@ internal suspend fun useReset(
         val outcome = if (offer.until?.isAfter(Instant.now()) == false) {
             ResetOutcome(false, "This reset has expired")
         } else when (account.provider) {
-            Provider.Anthropic -> ClaudeResets.claim(account, offer)
-            Provider.OpenAI -> CodexResets.consume(account, offer)
+            Provider.Anthropic -> Usage.claimClaudeReset(account, offer)
+            Provider.OpenAI -> Usage.claimCodexReset(account, offer)
             else -> ResetOutcome(false, "${account.provider.label} has no usage limit resets")
         }
-        Usage.invalidate(account)
         val reading = runCatching {
             if (account.provider == Provider.OpenAI) Usage.refreshCodexResets(account)
             Usage.read(account)

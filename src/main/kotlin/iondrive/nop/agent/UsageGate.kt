@@ -22,7 +22,7 @@ import java.util.concurrent.ConcurrentHashMap
  */
 internal class UsageGate(private val clock: () -> Instant = Instant::now) {
 
-    private class Held(
+    private data class Held(
         /** What callers get until [until]. */
         val shown: UsageReading,
         /** The last reading the provider actually gave, if it has ever given one. */
@@ -34,8 +34,21 @@ internal class UsageGate(private val clock: () -> Instant = Instant::now) {
 
     private val held = ConcurrentHashMap<String, Held>()
 
-    /** Invalidates any held reading for [key]. */
-    fun invalidate(key: String) {
+    /** Makes a fresh reading due while keeping the fallback and respecting any backoff. */
+    fun invalidate(key: String, update: (UsageReading) -> UsageReading = { it }) {
+        held.computeIfPresent(key) { _, entry ->
+            entry.copy(
+                shown = update(entry.shown),
+                good = entry.good?.let(update),
+                until = if (entry.strikes == 0) Instant.MIN else entry.until,
+            )
+        }
+    }
+
+    fun latest(key: String): UsageReading? = held[key]?.shown
+
+    /** Forgets a reading whose login no longer works. */
+    fun forget(key: String) {
         held.remove(key)
     }
 
@@ -80,7 +93,8 @@ internal class UsageGate(private val clock: () -> Instant = Instant::now) {
         val doubled = BACKOFF.multipliedBy(1L shl (strikes - 1).coerceAtMost(MAX_DOUBLINGS))
         val wait = maxOf(doubled.coerceAtMost(MAX_BACKOFF), retryAfter ?: Duration.ZERO)
         val good = before?.good
-        val shown = good?.copy(note = why) ?: UsageReading(null, null, null, note = why)
+        val shown = good?.copy(note = why, resets = good.resets?.copy(stale = true))
+            ?: UsageReading(null, null, null, note = why)
         held[key] = Held(shown, good, clock().plus(wait), strikes)
         return shown
     }

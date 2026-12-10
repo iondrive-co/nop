@@ -249,7 +249,7 @@ object Usage {
     // Anthropic's OAuth client id for Claude Code, and the endpoint that spends a refresh token.
     private const val OAUTH_CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
     private const val OAUTH_TOKEN_URL = "https://platform.claude.com/v1/oauth/token"
-    private const val USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
+    internal var claudeApiBase: String = ClaudeResets.API_BASE
     private const val MODELS_URL = "https://api.anthropic.com/v1/models?limit=100"
     private const val OAUTH_BETA = "oauth-2025-04-20"
     private const val USER_AGENT = "claude-code/2.1.270"
@@ -272,10 +272,12 @@ object Usage {
         liveCodex.clear()
         codexResets.clear()
         gate.clear()
+        claudeApiBase = ClaudeResets.API_BASE
         codexUsageUrl = CODEX_USAGE_URL
+        codexBinary = { CliTools.locate(Provider.OpenAI) }
     }
 
-    /** Invalidates any cached usage reading for [account]. */
+    /** Schedules a fresh usage reading for [account] when the provider can be asked again. */
     fun invalidate(account: Account) {
         gate.invalidate(gateKey(account))
         liveCodex.remove(account.homePath.toAbsolutePath().normalize())
@@ -431,18 +433,56 @@ object Usage {
 
     // ── Claude ──
 
-    private fun readClaude(account: Account): UsageReading {
+    private val claudeUsageLocks = ConcurrentHashMap<String, Any>()
+
+    private fun readClaude(account: Account): UsageReading =
+        synchronized(claudeUsageLocks.computeIfAbsent(gateKey(account)) { Any() }) { queryClaudeUsage(account) }
+
+    /** Serializes claims with usage reads so an in-flight read cannot restore a used offer. */
+    internal fun claimClaudeReset(account: Account, offer: ResetOffer): ResetOutcome {
+        if (UsageFixture.file != null) return ResetOutcome(false, ClaudeResets.FIXTURE)
         val key = gateKey(account)
+        return synchronized(claudeUsageLocks.computeIfAbsent(key) { Any() }) {
+            val current = gate.latest(key)?.resets?.offers?.firstOrNull { it.id == offer.id }
+                ?: return@synchronized ResetOutcome(false, "This reset needs a fresh usage reading")
+            if (current != offer) return@synchronized ResetOutcome(false, "This reset changed · review the updated offer")
+            if (current.until?.isAfter(Instant.now()) == false) {
+                return@synchronized ResetOutcome(false, "This reset has expired")
+            }
+            val outcome = ClaudeResets.claim(account, current, claudeApiBase)
+            gate.invalidate(key) { reading ->
+                if (!outcome.recheckOffer) return@invalidate reading
+                val updated = reading.copy(resets = reading.resets?.without(current.id))
+                if (outcome.ok) updated.awaitingUsage() else updated
+            }
+            outcome
+        }
+    }
+
+    /**
+     * After a confirmed reset the windows are wrong, and the bars and quota decisions would act on
+     * a spent number the provider has just cleared: none are shown until it is asked again.
+     */
+    private fun UsageReading.awaitingUsage(): UsageReading =
+        UsageReading(null, null, asOf, note = "waiting for updated usage", pool = pool, resets = resets)
+
+    private fun queryClaudeUsage(account: Account): UsageReading {
+        val key = gateKey(account)
+        fun signedOut(): UsageReading {
+            gate.forget(key)
+            return UsageReading.unavailable("not signed in")
+        }
+        if (!Login.hasCredentials(account)) return signedOut()
         gate.held(key)?.let { return it }
         // Signed out is a local answer, from the credentials file, so it is not held: the first
         // poll after a sign-in should ask.
-        val token = claudeToken(account) ?: return UsageReading.unavailable("not signed in")
+        val token = claudeToken(account) ?: return signedOut()
         fun unanswered(why: String, retryAfter: Duration? = null): UsageReading {
             Log.info("usage for ${account.name}: $why" + (retryAfter?.let { " (Retry-After ${it.seconds}s)" } ?: ""))
             return gate.unanswered(key, why, retryAfter)
         }
         // Only a client that says it is the CLI is told which resets the account holds.
-        val answer = get("$USAGE_URL?${ClaudeResets.PROGRAM}=1", token, ClaudeResets.headers())
+        val answer = get("$claudeApiBase/api/oauth/usage?${ClaudeResets.PROGRAM}=1", token, ClaudeResets.headers())
             ?: return unanswered("no answer from the usage API")
         when (answer.status) {
             200 -> {}
@@ -648,17 +688,52 @@ object Usage {
     /** Each Codex account's reset credits, as its CLI last told [refreshCodexResets]. */
     private val codexResets = ConcurrentHashMap<Path, LimitResets>()
 
+    /** Serializes each Codex home's reset reads and claims, so a read in flight cannot restore a used credit. */
+    private val codexResetLocks = ConcurrentHashMap<Path, Any>()
+
+    /** The Codex CLI that reads and spends reset credits; a seam for the tests. */
+    internal var codexBinary: () -> Path? = { CliTools.locate(Provider.OpenAI) }
+
     /**
      * Asks [account]'s Codex CLI which reset credits it holds, and keeps the answer for its readings
      * to carry: the usage endpoint the polls read knows nothing of them. Blocking, and a CLI start,
      * so it is for when the accounts are being looked at and after a reset, not for every poll.
+     *
+     * A CLI that does not answer — rate-limited along with the account, or slow to start — leaves the
+     * last credits it listed in place, marked [LimitResets.stale], rather than taking them off screen.
      */
     fun refreshCodexResets(account: Account): LimitResets? {
         if (account.provider != Provider.OpenAI || UsageFixture.file != null) return null
         val home = account.homePath.toAbsolutePath().normalize()
-        val resets = if (Login.hasCredentials(account)) CodexResets.read(account) else null
-        if (resets == null) codexResets.remove(home) else codexResets[home] = resets
-        return resets
+        return synchronized(codexResetLocks.computeIfAbsent(home) { Any() }) {
+            if (!Login.hasCredentials(account)) {
+                codexResets.remove(home)
+                return@synchronized null
+            }
+            val resets = CodexResets.read(account, codexBinary())
+            if (resets != null) resets.also { codexResets[home] = it }
+            else codexResets.computeIfPresent(home) { _, last -> last.copy(stale = true) }
+        }
+    }
+
+    /**
+     * Spends [offer] for [account] through its Codex CLI, once. A credit that was or may have been
+     * spent is taken off the list until the CLI lists them again, and a confirmed reset takes the
+     * spent windows off the bars until the usage endpoint is asked again.
+     */
+    internal fun claimCodexReset(account: Account, offer: ResetOffer): ResetOutcome {
+        if (UsageFixture.file != null) return ResetOutcome(false, CodexResets.FIXTURE)
+        val home = account.homePath.toAbsolutePath().normalize()
+        return synchronized(codexResetLocks.computeIfAbsent(home) { Any() }) {
+            val current = codexResets[home]?.offers?.firstOrNull { it.id == offer.id }
+                ?: return@synchronized ResetOutcome(false, "This reset needs a fresh check of your resets")
+            if (current != offer) return@synchronized ResetOutcome(false, "This reset changed · review the updated offer")
+            val outcome = CodexResets.consume(account, current, codexBinary())
+            if (outcome.recheckOffer) codexResets.computeIfPresent(home) { _, last -> last.without(current.id) }
+            liveCodex.remove(home)
+            gate.invalidate(gateKey(account)) { if (outcome.ok) it.awaitingUsage() else it }
+            outcome
+        }
     }
 
     /**

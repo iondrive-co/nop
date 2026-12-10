@@ -25,9 +25,10 @@ import java.util.UUID
  */
 internal object ClaudeResets {
     const val PROGRAM = "cedar_ember"
+    const val FIXTURE = "Resets are not used while usage is a fixture"
     private const val FALLBACK_CLI_VERSION = "2.1.332"
     private const val OAUTH_BETA = "oauth-2025-04-20"
-    private const val API_BASE = "https://api.anthropic.com"
+    const val API_BASE = "https://api.anthropic.com"
 
     private val GRANT_ID = Regex("^[a-z0-9_-]{1,40}$")
     private val REQUEST_ID = Regex("^[A-Za-z0-9_-]{1,64}$")
@@ -309,7 +310,7 @@ internal object ClaudeResets {
      * not answer has been spent, so an unanswered one says so rather than trying again.
      */
     fun claim(account: Account, offer: ResetOffer, apiBase: String = API_BASE): ResetOutcome {
-        if (UsageFixture.file != null) return ResetOutcome(false, "Resets are not used while usage is a fixture")
+        if (UsageFixture.file != null) return ResetOutcome(false, FIXTURE)
         val org = organization(account) ?: return ResetOutcome(false, SIGN_IN)
         val body = claimBody(offer.id, UUID.randomUUID().toString()) ?: return ResetOutcome(false, FAILED)
         val token = Usage.claudeToken(account) ?: return ResetOutcome(false, SIGN_IN)
@@ -321,15 +322,16 @@ internal object ClaudeResets {
         headers().forEach { (k, v) -> builder.setHeader(k, v) }
         val response = runCatching { http.send(builder.build(), HttpResponse.BodyHandlers.ofString()) }
             .onFailure { Log.warn("Claude reset for ${account.name} unanswered: $it") }
-            .getOrNull() ?: return ResetOutcome(false, UNCONFIRMED)
+            .getOrNull() ?: return UNCONFIRMED_RESET
         return outcome(response.statusCode(), response.body(), offer)
             .also { Log.info("Claude reset for ${account.name}: HTTP ${response.statusCode()} · ${it.text}") }
     }
 
     internal fun outcome(status: Int, body: String, offer: ResetOffer): ResetOutcome {
         if (status == 401 || status == 403) return ResetOutcome(false, SIGN_IN)
+        if (status == 429) return ResetOutcome(false, "Claude is rate-limiting reset requests · try again later")
         if (status in 400..499) return ResetOutcome(false, FAILED)
-        if (status != 200) return ResetOutcome(false, UNCONFIRMED)
+        if (status != 200) return UNCONFIRMED_RESET
         val reply = runCatching { json.parseToJsonElement(body).obj() }.getOrNull()
         return when (reply?.get("result").str()) {
             "reset" -> {
@@ -341,9 +343,10 @@ internal object ClaudeResets {
             "already_used" -> ResetOutcome(
                 false,
                 "This reset isn't available any more · your earlier try may have gone through · checking your limits now",
+                recheckOffer = true,
             )
             "ineligible" -> ResetOutcome(false, "Couldn't reset your limits with this login")
-            else -> ResetOutcome(false, UNCONFIRMED)
+            else -> UNCONFIRMED_RESET
         }
     }
 }

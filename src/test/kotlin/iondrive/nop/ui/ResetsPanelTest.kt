@@ -37,10 +37,14 @@ class ResetsPanelTest {
         }
         var time = 0L
         fun draw() = repeat(6) { onEdt { scene.render(++time * 16_000_000).close() } }
+        fun nodes(node: SemanticsNode): Sequence<SemanticsNode> =
+            sequenceOf(node) + node.children.asSequence().flatMap(::nodes)
+        fun texts(): List<String> = onEdt {
+            scene.semanticsOwners.asSequence().flatMap { nodes(it.rootSemanticsNode) }
+                .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty() }.map { it.text }.toList()
+        }
         fun click(label: String) {
             onEdt {
-                fun nodes(node: SemanticsNode): Sequence<SemanticsNode> =
-                    sequenceOf(node) + node.children.asSequence().flatMap(::nodes)
                 val button = scene.semanticsOwners.asSequence().flatMap { nodes(it.rootSemanticsNode) }.first {
                     it.config.getOrNull(SemanticsProperties.Text).orEmpty().any { text -> text.text == label } &&
                         it.config.getOrNull(SemanticsActions.OnClick) != null
@@ -61,6 +65,18 @@ class ResetsPanelTest {
             click("Review reset")
             click("Use reset")
             assertEquals(listOf(changed), onEdt { used.toList() })
+
+            // Kept from the last check that got an answer, while the provider is not answering: said, and still usable.
+            val stale = "Listed at the last check that got an answer · nop couldn't check again"
+            click("Review reset")
+            assertTrue(stale !in texts())
+            click("Cancel")
+            onEdt { shown.value = LimitResets(offers = listOf(changed), stale = true) }
+            draw()
+            click("Review reset")
+            assertTrue(stale in texts())
+            click("Use reset")
+            assertEquals(listOf(changed, changed), onEdt { used.toList() })
         } finally {
             onEdt { scene.close() }
         }

@@ -123,7 +123,7 @@ internal object CodexResets {
             }
         } catch (e: Exception) {
             Log.warn("Codex reset for ${account.name} failed: ${e.javaClass.simpleName}")
-            ResetOutcome(false, if (sent.get()) UNCONFIRMED else FAILED)
+            if (sent.get()) UNCONFIRMED_RESET else ResetOutcome(false, FAILED)
         }
         Log.info("Codex reset for ${account.name}: ${outcome.text}")
         return outcome
@@ -133,7 +133,11 @@ internal object CodexResets {
         "reset" -> ResetOutcome(true, "$DONE · ${offer.count(maxOf(0, offer.left - 1))} left")
         "nothingToReset" -> ResetOutcome(false, "Your usage doesn't need a reset right now · nothing was used")
         "noCredit" -> ResetOutcome(false, "No usage limit resets are available · nothing was used")
-        "alreadyRedeemed" -> ResetOutcome(false, "That reset is no longer available · checking your current resets")
-        else -> ResetOutcome(false, UNCONFIRMED)
+        "alreadyRedeemed" -> ResetOutcome(
+            false,
+            "That reset is no longer available · checking your current resets",
+            recheckOffer = true,
+        )
+        else -> UNCONFIRMED_RESET
     }
 }

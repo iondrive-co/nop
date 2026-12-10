@@ -12,7 +12,16 @@ data class LimitResets(
     val blocked: List<String> = emptyList(),
     /** Why the account has no resets to show, when [offers] and [blocked] are both empty: "No resets left". */
     val none: String? = null,
-)
+    /** Set when these are the last resets the provider listed, because asking it again failed or a reset was just used. */
+    val stale: Boolean = false,
+) {
+    /** These without [offerId], until the provider is asked again: a used or maybe-used credit is not offered twice. */
+    internal fun without(offerId: String): LimitResets {
+        val remaining = offers.filterNot { it.id == offerId }
+        val none = if (remaining.isEmpty() && blocked.isEmpty()) "Waiting for updated resets" else none
+        return copy(offers = remaining, none = none, stale = true)
+    }
+}
 
 /** One kind of reset the account can use now. Using it spends one of [left]. */
 data class ResetOffer(
@@ -41,7 +50,10 @@ data class ResetOffer(
     }
 }
 
-/** What happened when a reset was used. [ok] is true only when the provider confirmed it. */
-data class ResetOutcome(val ok: Boolean, val text: String)
+/** [ok] is set on confirmation. [recheckOffer] requires a new reading before offering the same credit again. */
+data class ResetOutcome(val ok: Boolean, val text: String, val recheckOffer: Boolean = ok)
 
 internal const val UNCONFIRMED = "Couldn't confirm the reset · check your current usage and resets before trying again"
+
+/** A claim the provider may have taken without saying so: treated as spent until a fresh check. */
+internal val UNCONFIRMED_RESET = ResetOutcome(false, UNCONFIRMED, recheckOffer = true)
