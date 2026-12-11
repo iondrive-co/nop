@@ -270,7 +270,7 @@ compose.desktop {
             // jdk.management exposes HotSpot's diagnostic command for the per-user GC log path.
             modules("java.se", "java.management", "java.compiler", "jdk.compiler", "java.net.http", "jdk.net", "jdk.jfr", "jdk.management", "jdk.unsupported")
             packageName = "nop"
-            packageVersion = "2.0.8"
+            packageVersion = "2.0.9"
             description = "Desktop editor and change reviewer"
             vendor = "iondrive"
             copyright = "Copyright (c) 2026 iondrive. All rights reserved."
