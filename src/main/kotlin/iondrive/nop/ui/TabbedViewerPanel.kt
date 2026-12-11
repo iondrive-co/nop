@@ -595,6 +595,8 @@ private fun FileEditView(
     var javaTypes by remember(tab.id) { mutableStateOf<List<JavaDecl>>(emptyList()) }
     var javaHighlight by remember(tab.id) { mutableStateOf<Pair<String, List<Token>>?>(null) }
     val isJava = remember(tab.id, tab.readOnly) { !tab.readOnly && tab.file.extension.equals("java", ignoreCase = true) }
+    // Read-only Java (a revision, a jar source) is numbered too: only the parse needs an editable file.
+    val showLineNumbers = remember(tab.id) { tab.file.extension.equals("java", ignoreCase = true) }
     LaunchedEffect(tab.id, isJava) {
         if (!isJava) {
             javaSyntaxProblems = emptyList()
@@ -905,6 +907,15 @@ private fun FileEditView(
                 scrollState = scrollState,
                 text = edit.state.text.toString(),
                 onLineClick = { line -> line.sha?.let(onOpenBlameCommit) },
+                modifier = Modifier.padding(top = 12.dp, bottom = 12.dp),
+            )
+        }
+        if (showLineNumbers) {
+            LineNumberGutter(
+                layout = layout,
+                scrollState = scrollState,
+                text = edit.state.text.toString(),
+                caretOffset = edit.state.selection.start,
                 modifier = Modifier.padding(top = 12.dp, bottom = 12.dp),
             )
         }
