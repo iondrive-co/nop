@@ -104,6 +104,8 @@ object RestartInPlace {
         iondrive.nop.ui.UiStallWatchdog.closeRecording()
         // The project worker is this process's own, and the next one starts its own.
         iondrive.nop.worker.ProjectWorker.stop(waitForExit = false)
+        // A Gradle import is this process's too; the next one re-imports only if inputs changed.
+        iondrive.nop.lang.GradleImports.stop()
         if (!iondrive.nop.agent.AgentInboxStore.awaitWrites()) Log.warn("timed out saving agent inboxes before restart")
         val handed = p.out.pids
         val strays = ProcessHandle.current().children().map { it.pid() }.filter { it !in handed }.toList()

@@ -76,6 +76,7 @@ import iondrive.nop.index.JumpResolver
 import iondrive.nop.index.JavaLibraryIndex
 import iondrive.nop.index.SymbolIndex
 import iondrive.nop.lang.GradleClasspath
+import iondrive.nop.lang.GradleImports
 import iondrive.nop.lang.GradleJavaModel
 import iondrive.nop.lang.JavaAnalysisProject
 import iondrive.nop.lang.JavaParse
@@ -99,6 +100,7 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -537,13 +539,21 @@ fun App(
     var javaLibraries by remember(rootPath) { mutableStateOf(JavaLibraryIndex.empty(libraryCache)) }
     var librariesLoading by remember(rootPath) { mutableStateOf(false) }
     var libraryError by remember(rootPath) { mutableStateOf<String?>(null) }
-    val gradleImporter = remember(rootPath) { GradleClasspath(rootPath.toFile(), Settings.projectDataDir(rootPath).resolve("gradle")) }
+    // Shared by every tab on this root and outliving this composition, so a tab switch neither
+    // kills a running import nor forgets that it failed (see GradleImports).
+    val gradleImports = remember(rootPath) { GradleImports.entry(rootPath.toFile(), Settings.projectDataDir(rootPath).resolve("gradle")) }
+    val gradleImporter = gradleImports.importer
+    // F5 re-runs Gradle only to retry a failed import; otherwise only an input change does.
+    var gradleRetryKey by remember(rootPath) { mutableStateOf(0) }
+    LaunchedEffect(gradleImports, gradleRefreshKey) {
+        if (gradleRefreshKey > 0 && gradleImports.retryIfFailed()) gradleRetryKey += 1
+    }
     var gradleModel by remember(rootPath) { mutableStateOf<GradleJavaModel?>(null) }
     var gradleStatus by remember(rootPath) {
         mutableStateOf(if (GradleClasspath.isGradleProject(rootPath.toFile())) "Importing Gradle dependencies…" else null)
     }
     var gradleInputFingerprint by remember(rootPath) { mutableStateOf<String?>(null) }
-    LaunchedEffect(rootPath, fileIndex, fsRefreshKey, gradleRefreshKey) {
+    LaunchedEffect(rootPath, fileIndex, fsRefreshKey, gradleRetryKey) {
         try {
             gradleInputFingerprint = gradleImporter.inputFingerprint(fileIndex.files)
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -554,16 +564,21 @@ fun App(
         }
     }
     // Source edits may rebuild the library index without cancelling a running Gradle import.
-    LaunchedEffect(rootPath, gradleInputFingerprint, gradleRefreshKey) {
-        if (gradleInputFingerprint == null) return@LaunchedEffect
+    LaunchedEffect(rootPath, gradleInputFingerprint, gradleRetryKey) {
+        val fingerprint = gradleInputFingerprint ?: return@LaunchedEffect
         val hasJava = fileIndex.files.any { it.endsWith(".java", ignoreCase = true) } || withContext(Dispatchers.IO) {
             rootPath.resolve(".nop/classpath.txt").toFile().isFile || GradleClasspath.isGradleProject(rootPath.toFile())
         }
         if (!hasJava) return@LaunchedEffect
         gradleStatus = if (GradleClasspath.isGradleProject(rootPath.toFile())) "Importing Gradle dependencies…" else null
         try {
-            gradleModel = gradleImporter.loadWhenAvailable(fileIndex.files, gradleRefreshKey) { deferred ->
-                gradleStatus = "Gradle import waiting — retrying automatically\n${deferred.message}"
+            gradleModel = coroutineScope {
+                val waiting = launch {
+                    gradleImports.waiting.collect { message ->
+                        if (message != null) gradleStatus = "Gradle import waiting — retrying automatically\n$message"
+                    }
+                }
+                try { gradleImports.load(fingerprint, fileIndex.files) } finally { waiting.cancel() }
             }
             gradleStatus = null
         } catch (cancelled: kotlinx.coroutines.CancellationException) {

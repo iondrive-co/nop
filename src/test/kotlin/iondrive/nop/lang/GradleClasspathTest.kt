@@ -188,6 +188,44 @@ class GradleClasspathTest {
         }
     }
 
+    @Test fun `a release version bump reuses the imported model`(@TempDir root: Path) = runBlocking {
+        val script = """
+            plugins { java }
+            version = "1.0.0"
+            compose.desktop { application { nativeDistributions {
+                packageVersion = "2.0.8"
+            } } }
+            val version = "1.0"
+            dependencies { implementation("example:lib:${'$'}version") }
+        """.trimIndent()
+        write(root, "build.gradle.kts", script)
+        write(root, "gradle.properties", "org.gradle.jvmargs=-Xmx1g\nversion=3.1\n")
+        write(root, "gradlew", """
+            #!/bin/sh
+            printf '.\n' >> wrapper-calls
+            for argument do
+                case "${'$'}argument" in
+                    -Dnop.gradle.output=*) output=${'$'}{argument#*=} ;;
+                esac
+            done
+            printf '{"sourceSets":[],"inputs":[]}' > "${'$'}output"
+        """.trimIndent())
+        val files = listOf("build.gradle.kts", "gradle.properties")
+        fun calls() = Files.readAllLines(root.resolve("wrapper-calls")).size
+        assertNotNull(GradleClasspath(root.toFile(), root.resolve("cache")).load(files))
+        assertEquals(1, calls())
+        write(root, "build.gradle.kts", script.replace("\"1.0.0\"", "\"1.0.1\"").replace("\"2.0.8\"", "\"2.0.9\""))
+        write(root, "gradle.properties", "org.gradle.jvmargs=-Xmx1g\nversion=3.2\n")
+        assertNotNull(GradleClasspath(root.toFile(), root.resolve("cache")).load(files))
+        assertEquals(1, calls(), "A restart after a version bump reuses the cached model")
+        write(root, "build.gradle.kts", script.replace("val version = \"1.0\"", "val version = \"1.1\""))
+        assertNotNull(GradleClasspath(root.toFile(), root.resolve("cache")).load(files))
+        assertEquals(2, calls(), "A variable that dependencies read is not a release version")
+        write(root, "gradle.properties", "org.gradle.jvmargs=-Xmx2g\nversion=3.2\n")
+        assertNotNull(GradleClasspath(root.toFile(), root.resolve("cache")).load(files))
+        assertEquals(3, calls(), "Other properties still re-import")
+    }
+
     @Test fun `Kotlin DSL builds import their compile only dependencies and custom source roots`(@TempDir root: Path) = runBlocking {
         artifact(root, "example.annotations", "qualifiers", "example.annotations.MaybeNull",
             "package example.annotations; public @interface MaybeNull {}")

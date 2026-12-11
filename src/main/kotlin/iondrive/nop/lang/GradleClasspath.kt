@@ -213,13 +213,31 @@ class GradleClasspath(
         digest.update("$VERSION|${root.canonicalPath}|${System.getenv("JAVA_HOME")}|${System.getenv("GRADLE_USER_HOME")}".toByteArray())
         for (file in inputs.distinctBy { it.absolutePath }.sortedBy { it.absolutePath }) {
             digest.update(file.absolutePath.toByteArray())
-            digest.update(if (file.isFile) file.readBytes() else byteArrayOf(0))
+            digest.update(if (file.isFile) importRelevantBytes(file) else byteArrayOf(0))
         }
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
+    /**
+     * A release bump (`packageVersion = "2.0.9"`, `version=1.4` in gradle.properties) cannot change which
+     * dependencies resolve, yet it was most of what re-ran the import: each one cost a Gradle run, often in
+     * a fresh 2 GiB daemon, in every nop with the project open. Those lines are left out of the key.
+     */
+    private fun importRelevantBytes(file: File): ByteArray {
+        val versionLine = when {
+            file.name.endsWith(".gradle") || file.name.endsWith(".gradle.kts") -> SCRIPT_VERSION_LINE
+            file.name.endsWith(".properties") && file.name != "gradle-wrapper.properties" -> PROPERTIES_VERSION_LINE
+            else -> return file.readBytes()
+        }
+        return file.readText().replace(versionLine, "").toByteArray()
+    }
+
     companion object {
         private const val VERSION = 1
+        /** `version = "1.2"` / `packageVersion = '1.2'` alone on a line; `val version = ...` still counts. */
+        private val SCRIPT_VERSION_LINE =
+            Regex("""^[ \t]*(?:project\.)?(?:version|packageVersion)[ \t]*=[ \t]*(?:"[^"\r\n]*"|'[^'\r\n]*')[ \t]*$""", RegexOption.MULTILINE)
+        private val PROPERTIES_VERSION_LINE = Regex("""^[ \t]*version[ \t]*[=:].*$""", RegexOption.MULTILINE)
         fun isGradleProject(root: File): Boolean = listOf("settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts")
             .any { File(root, it).isFile }
     }

@@ -783,6 +783,7 @@ fun main(args: Array<String>) {
     // Ended here rather than left to see its input close: a restart replaces this process without
     // closing what it holds, and the worker would wait on a pipe nothing writes to again.
     iondrive.nop.worker.ProjectWorker.stop()
+    iondrive.nop.lang.GradleImports.stop()
     if (RestartInPlace.pending != null) RestartInPlace.carryOut()
     if (!iondrive.nop.agent.AgentInboxStore.awaitWrites()) Log.warn("timed out saving agent inboxes on exit")
     exitProcess(0)
