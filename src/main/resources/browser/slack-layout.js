@@ -25,6 +25,15 @@
             grid-template-columns: minmax(0, 1fr) min(var(--nop-channel-width, 216px), 45%) !important;
             grid-template-areas: "p-view_contents--primary p-view_contents--sidebar" !important;
         }
+        /* Slack's nested layout, which it serves to some workspaces, places the panes by line number
+           (sidebar 1/1/3/2, channel 1/2/3/3) rather than by area name, and that would put the channel
+           list in the wide first column. Place both by line number too. */
+        ${scope} .p-client_workspace__tabpanel[data-nop-channels-right] .p-view_contents--primary {
+            grid-area: 1 / 1 / -1 / 2 !important;
+        }
+        ${scope} .p-client_workspace__tabpanel[data-nop-channels-right] .p-view_contents--sidebar {
+            grid-area: 1 / 2 / -1 / 3 !important;
+        }
         /* A search or thread opens Slack's secondary pane. Slack then uses two rows (the channel
            header over the channel body and the pane) and places the channel at columns 2-4 and the
            pane at column 3 by line number, counting its sidebar as column 1. Without this the
@@ -81,7 +90,12 @@
         }
         ${scope} .p-channel_sidebar__link { color: var(--nop-foreground) !important; }
         ${scope} .p-channel_sidebar__link:hover { background: var(--nop-hover) !important; }
-        ${scope} .p-channel_sidebar__link--selected { background: var(--nop-selection) !important; }
+        /* Slack marks the selected row on the link and on the row around it, and gives both its theme
+           highlight (an -hgl token, which themeTokens keeps), so nop's text colour needs nop's
+           selection behind it on both. */
+        ${scope} :is(.p-channel_sidebar__link--selected, .p-channel_sidebar__channel--selected) {
+            background: var(--nop-selection) !important;
+        }
         /* Slack's pencil beside a channel that has a draft, as a plain icon or as the button that lists
            them. Drafts nobody typed (nop 1.7.2 and 1.7.3) keep it showing for good, so it is hidden;
            Slack's "Drafts & sent" still lists every draft. */
