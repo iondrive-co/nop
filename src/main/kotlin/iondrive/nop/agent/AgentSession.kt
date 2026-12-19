@@ -51,6 +51,9 @@ data class HandoverDraft(val target: Account, val path: Path, val prompt: String
 
 data class ResumeWait(val account: String, val kind: String, val resumeAt: Instant, val resetKnown: Boolean)
 
+/** A usage limit the CLI is sitting at, and when it lifts if that is known. See [AgentSession.quotaNotice]. */
+data class QuotaNotice(val hit: QuotaHit, val resetAt: Instant?)
+
 /**
  * One run of one account's CLI inside a session: the argv and environment it was started with, the
  * PTY behind it, and the native session id its transcript is filed under.
@@ -584,7 +587,7 @@ class AgentSession(
             val current = run
             legacyCodexUpgradePending = true
             javax.swing.Timer(1000) {
-                if (run === current && activity == Activity.Idle && resumeWait == null && current.quota == null &&
+                if (run === current && activity == Activity.Idle && resumeWait == null && current.quota == null && quotaNotice == null &&
                     !current.session.mayHoldDraft() && !current.session.modelPickerOpen() && !current.session.submitting
                 ) {
                     Log.info("refreshing $shortId's idle Codex terminal with its control socket and scrollback settings")
@@ -636,6 +639,22 @@ class AgentSession(
     /** Forgets the note above, once it has been read. */
     fun dismissAutoHandover() {
         autoHandover = null
+    }
+
+    /**
+     * The wall the running CLI is sitting at with no account to take the work, until the user
+     * dismisses it or the run is replaced. The CLI is left alone: its tab and history stay usable.
+     */
+    var quotaNotice: QuotaNotice? by mutableStateOf(null)
+        private set
+
+    /** Until when a dismissed wall stays dismissed, however often the CLI refuses again. */
+    private var quotaQuietUntil: Instant? = null
+
+    /** Stays on the same account: puts the notice away and leaves the CLI as it is. */
+    fun dismissQuotaNotice() {
+        quotaQuietUntil = quotaNotice?.resetAt
+        quotaNotice = null
     }
 
     /**
@@ -775,6 +794,8 @@ class AgentSession(
         // hand should not arrive carrying an explanation of one nop made ten minutes ago.
         autoHandover = null
         handoverError = null
+        quotaNotice = null
+        quotaQuietUntil = null
         run.follower?.start()
         if (wasStarted) {
             startTerminal(prevColors)
@@ -1085,20 +1106,27 @@ class AgentSession(
                     if (unavailable == null && handoverTarget(current.account) == target) {
                         autoHandOver(current, target, hit)
                     } else {
-                        endAtQuota(current, unavailable ?: "the handover target changed")
+                        stayAtWall(current, hit, resetAt, now, unavailable ?: "the handover target changed")
                     }
                 }
             }
-            null -> endAtQuota(current, nominated?.let { "${it.name} ran out in this session too" } ?: "it nominates nobody")
+            null -> stayAtWall(current, hit, resetAt, now, nominated?.let { "${it.name} ran out in this session too" } ?: "it nominates nobody")
             else -> autoHandOver(current, target, hit)
         }
     }
 
-    private fun endAtQuota(current: AgentRun, reason: String) {
-        Log.info("${current.account.name} ran out and nothing took the work on: $reason")
-        endRun(EndReason.Quota)
-        // Keep the final frame under the panel after stopping the process.
-        current.session.kill()
+    /**
+     * Leaves the CLI running at its wall and says so. Killing it cost the user the tab's history
+     * and left a restart as the only way to stay on the same account.
+     */
+    private fun stayAtWall(current: AgentRun, hit: QuotaHit, resetAt: Instant?, now: Instant, reason: String) {
+        Log.info("${current.account.name} ran out and nothing took the work on: $reason; leaving it running")
+        // Redraws of this wall are this wall; only a refusal filed after it is a new one.
+        current.quota = null
+        current.waitedOutWallAt = now
+        quotaWatcher.reset()
+        if (quotaQuietUntil?.isAfter(now) == true) return
+        quotaNotice = QuotaNotice(hit, resetAt)
     }
 
     private fun autoHandOver(current: AgentRun, target: Account, hit: QuotaHit) {

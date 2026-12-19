@@ -375,6 +375,32 @@ class EventLogTest {
         assertEquals("n-resumable", listed.lastNativeSessionId)
     }
 
+    /** Resuming a tab and closing it at once must not take the conversation out of the list. */
+    @Test
+    fun `a resume closed before its transcript was found still lists the conversation`(@TempDir tmp: Path) {
+        val written = session("closed-early", tmp.toString(), "Some work", null)
+        written.append(
+            AgentEvent.RunStarted(provider = "anthropic", account = "work", nativeSessionId = "n-closed-early", at = now()),
+        )
+
+        val listed = EventLog.sessions(tmp).single { it.sessionId == "closed-early" }
+
+        assertEquals("n-closed-early", listed.lastNativeSessionId)
+        assertEquals("work", listed.lastAccount)
+    }
+
+    /** The row names the account the conversation is in, not the one that never got started. */
+    @Test
+    fun `a new session never typed in still lists the conversation before it`(@TempDir tmp: Path) {
+        val written = session("fresh-unused", tmp.toString(), "Some work", null)
+        written.append(AgentEvent.RunStarted(provider = "openai", account = "codex", nativeSessionId = null, at = now()))
+
+        val listed = EventLog.sessions(tmp).single { it.sessionId == "fresh-unused" }
+
+        assertEquals("n-fresh-unused", listed.lastNativeSessionId)
+        assertEquals("work", listed.lastAccount)
+    }
+
     /**
      * nop chooses Claude's session id before the CLI starts, so the id is in the log from the spawn
      * while the conversation it names is not. Offer one of these and the CLI answers the click with

@@ -475,6 +475,9 @@ class EventLog private constructor(val file: Path) : AutoCloseable {
             // when the CLI was started, where [lastRun] is when its transcript was found. See
             // [resumeId], which needs the difference.
             var lastSpawn: AgentEvent.RunStarted? = null
+            // The last run whose transcript was found, and when it was spawned. See [resumable].
+            var lastLocated: AgentEvent.RunStarted? = null
+            var locatedSpawnAt: Long? = null
             var titled: String? = null
             var titledByUser = false
             var firstPrompt: String? = null
@@ -499,7 +502,12 @@ class EventLog private constructor(val file: Path) : AutoCloseable {
                             }
                             is AgentEvent.RunStarted -> {
                                 lastRun = event
-                                if (event.transcriptPath == null) lastSpawn = event
+                                if (event.transcriptPath == null) {
+                                    lastSpawn = event
+                                } else {
+                                    lastLocated = event
+                                    locatedSpawnAt = lastSpawn?.at
+                                }
                             }
                             is AgentEvent.SessionTitled -> {
                                 if (event.byUser || !SessionTitle.isInjected(event.title)) {
@@ -518,6 +526,12 @@ class EventLog private constructor(val file: Path) : AutoCloseable {
 
             val session = started ?: return null
 
+            // A run closed before its transcript was found (a resume shut seconds later, a new
+            // session never typed in) must not hide the conversation the tab held before it.
+            val resumable = lastLocated?.takeIf { lastRun?.transcriptPath == null }
+                ?.let { run -> resumeId(run, locatedSpawnAt ?: session.at)?.let { run to it } }
+            val rowRun = resumable?.first ?: lastRun
+
             val resolvedTitle = titled
                 ?: (if (lastRun?.provider == Provider.Antigravity.id && lastRun.nativeSessionId != null && (lastRun.home ?: storeOf(lastRun)) != null) {
                     Antigravity.conversationTitle(Path.of(lastRun.home ?: storeOf(lastRun)), lastRun.nativeSessionId)
@@ -531,10 +545,10 @@ class EventLog private constructor(val file: Path) : AutoCloseable {
                 startedAt = session.at,
                 title = resolvedTitle,
                 titleByUser = titledByUser,
-                lastProvider = lastRun?.provider,
-                lastAccount = lastRun?.account,
-                lastNativeSessionId = resumeId(lastRun, lastSpawn?.at ?: session.at),
-                home = lastRun?.home ?: storeOf(lastRun),
+                lastProvider = rowRun?.provider,
+                lastAccount = rowRun?.account,
+                lastNativeSessionId = resumable?.second ?: resumeId(lastRun, lastSpawn?.at ?: session.at),
+                home = rowRun?.home ?: storeOf(rowRun),
                 // The log's own time rather than the transcript's: the tailer appends to it for
                 // everything the conversation does, whichever provider, and one Antigravity keeps
                 // its prompts in a single file for every conversation, whose time says nothing.

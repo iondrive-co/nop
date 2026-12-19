@@ -12,6 +12,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -22,6 +25,7 @@ import iondrive.nop.agent.Account
 import iondrive.nop.agent.AgentSession
 import iondrive.nop.agent.EndReason
 import iondrive.nop.agent.HandoverDraft
+import iondrive.nop.agent.QuotaNotice
 import iondrive.nop.agent.UsageReading
 import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.ui.component.DefaultButton
@@ -48,6 +52,7 @@ fun AgentExitPanel(
     onReopen: () -> Unit,
     onStartFresh: () -> Unit,
     onSwitch: (HandoverDraft) -> Unit,
+    onDismiss: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -70,7 +75,8 @@ fun AgentExitPanel(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(headline(session), fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            OutlinedButton(onClick = onClose) { Text("Close") }
+            OutlinedButton(onClick = onDismiss) { Text("Dismiss") }
+            OutlinedButton(onClick = onClose, modifier = Modifier.padding(start = 8.dp)) { Text("Close tab") }
         }
 
         if (quota != null) {
@@ -151,6 +157,76 @@ fun AgentExitPanel(
             key(session.id) {
                 HandoverProviderList(
                     accounts = handoverAccounts,
+                    readings = readings,
+                    modelsFor = modelsFor,
+                    actionLabel = "Switch",
+                    onHandOver = { target -> run.exitDraft = session.handoverDraft(target) },
+                    onUpdateAccount = onUpdateAccount,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * A usage limit nothing took over from, above a CLI that is still running. Staying on the same
+ * account is the first choice and touches nothing; the accounts to hand over to open on request.
+ */
+@Composable
+fun AgentQuotaPanel(
+    session: AgentSession,
+    notice: QuotaNotice,
+    accounts: List<Account>,
+    readings: Map<String, UsageReading>,
+    modelsFor: (Account) -> List<String> = { it.provider.fallbackModels },
+    onUpdateAccount: ((Account) -> Unit)? = null,
+    onSwitch: (HandoverDraft) -> Unit,
+) {
+    val border = if (JewelTheme.isDark) Color(0xFF393B40) else Color(0xFFD3D5DB)
+    val run = session.run
+    val others = remember(accounts, session.account) {
+        handoverAccountsFor(session.account, accounts).filter { it.name != session.account.name }
+    }
+    var choosing by remember(run, notice) { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(10.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(JewelTheme.globalColors.panelBackground)
+            .border(1.dp, border, RoundedCornerShape(8.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text("${session.account.name} ran out: ${notice.hit.kind}", fontWeight = FontWeight.SemiBold)
+        Text(notice.hit.line, color = AgentMuted)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            DefaultButton(onClick = {
+                run.exitDraft = null
+                session.dismissQuotaNotice()
+            }) { Text("Stay on ${session.account.name}") }
+            if (others.isNotEmpty() && !choosing) {
+                OutlinedButton(onClick = { choosing = true }) { Text("Hand over…") }
+            }
+        }
+        val pending = run.exitDraft
+        if (choosing && pending != null) {
+            HandoverPromptEditor(
+                draft = pending,
+                actionLabel = "Switch",
+                onConfirm = { edited ->
+                    run.exitDraft = null
+                    onSwitch(edited)
+                },
+                onCancel = { run.exitDraft = null },
+                onEdit = { text -> run.exitDraft = run.exitDraft?.copy(prompt = text) },
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        } else if (choosing) {
+            key(session.id) {
+                HandoverProviderList(
+                    accounts = others,
                     readings = readings,
                     modelsFor = modelsFor,
                     actionLabel = "Switch",

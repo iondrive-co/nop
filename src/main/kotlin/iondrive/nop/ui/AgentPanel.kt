@@ -91,6 +91,17 @@ fun AgentPanel(
         selected.handoverError?.takeUnless { selected.handoverPending }?.let { Text("Handover failed. $it") }
         // What other agents have sent this one, held until the user delivers or discards it.
         AgentInbox(selected)
+        selected.quotaNotice?.takeIf { !selected.ended && !selected.handoverPending }?.let { notice ->
+            AgentQuotaPanel(
+                session = selected,
+                notice = notice,
+                accounts = accounts,
+                readings = readings,
+                modelsFor = modelsFor,
+                onUpdateAccount = onUpdateAccount,
+                onSwitch = { draft -> selected.handOver(draft.target, draft = draft) },
+            )
+        }
         if (showExit) {
             var fromScreenOnly by remember(selected, selected.endedAt) { mutableStateOf(false) }
             LaunchedEffect(selected, selected.endedAt) {
@@ -114,6 +125,7 @@ fun AgentPanel(
                 onSwitch = { draft ->
                     selected.handOver(draft.target, draft = draft)
                 },
+                onDismiss = { dismissedAt = selected.endedAt },
                 onClose = { state.close(selected.sessionId) },
             )
         }

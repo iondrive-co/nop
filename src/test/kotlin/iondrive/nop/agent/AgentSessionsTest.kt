@@ -461,9 +461,40 @@ class AgentSessionsTest {
 
         session.onQuotaWall(QuotaHit("usage limit", "you have hit your usage limit"))
 
-        assertTrue(session.ended, "the post-exit panel is what asks the user which account instead")
-        assertEquals(EndReason.Quota, session.run.endReason)
+        assertFalse(session.ended, "the CLI and its history stay; the notice is what offers another account")
+        assertNull(session.run.endReason)
+        assertEquals("usage limit", session.quotaNotice?.hit?.kind)
         assertNull(session.autoHandover, "nothing happened by itself, so there is nothing to own up to")
+    }
+
+    /** Staying on the same account must touch neither the run nor its terminal. */
+    @Test
+    fun `dismissing the usage limit notice leaves the same run in the tab`(@TempDir tmp: Path) {
+        val state = sessions()
+        val session = state.open(tmp.toFile(), account("claude-main"))
+        val run = session.run
+        session.onQuotaWall(QuotaHit("usage limit", "you have hit your usage limit"))
+
+        session.dismissQuotaNotice()
+
+        assertNull(session.quotaNotice)
+        assertTrue(run === session.run, "nothing was restarted")
+        assertFalse(session.ended)
+        assertEquals(listOf(session), state.sessions)
+    }
+
+    @Test
+    fun `the same wall redrawn after it was dismissed does not bring the notice back`(@TempDir tmp: Path) {
+        val state = sessions()
+        val session = state.open(tmp.toFile(), account("claude-main"))
+        val hit = QuotaHit("usage limit", "you have hit your usage limit")
+        session.onQuotaWall(hit)
+        session.dismissQuotaNotice()
+
+        session.onQuotaWall(hit)
+
+        assertNull(session.quotaNotice)
+        assertFalse(session.ended)
     }
 
     /**
@@ -485,7 +516,8 @@ class AgentSessionsTest {
         session.onQuotaWall(QuotaHit("usage limit", "codex is out"))
 
         assertEquals("codex", session.account.name, "claude-main ran out already; it is not asked twice")
-        assertTrue(session.ended, "with everybody spent, the run ends and the user is asked")
+        assertFalse(session.ended, "with everybody spent, the CLI is left running")
+        assertNotNull(session.quotaNotice, "and the user is asked")
     }
 
     /**
@@ -688,8 +720,8 @@ class AgentSessionsTest {
 
         session.onQuotaWall(QuotaHit("usage limit", "You've hit your usage limit"))
 
-        assertTrue(session.ended)
-        assertEquals(EndReason.Quota, session.run.endReason)
+        assertFalse(session.ended)
+        assertNotNull(session.quotaNotice)
     }
 
     /**
@@ -705,8 +737,8 @@ class AgentSessionsTest {
 
         session.onQuotaWall(QuotaHit("usage limit", "You've hit your usage limit"))
 
-        assertTrue(session.ended)
-        assertEquals(EndReason.Quota, session.run.endReason)
+        assertFalse(session.ended)
+        assertNotNull(session.quotaNotice)
     }
 
     /** An ignored phrase must not leave the watcher spent: the run has hours left to go wrong in. */
@@ -718,12 +750,12 @@ class AgentSessionsTest {
         val session = state.open(tmp.toFile(), account("claude-main"))
 
         session.onQuotaWall(QuotaHit("usage limit", "a diff the agent was reading"))
-        assertFalse(session.ended)
+        assertNull(session.quotaNotice)
 
         spent = true
         session.onQuotaWall(QuotaHit("usage limit", "You've hit your usage limit"))
 
-        assertTrue(session.ended, "the same run must still be able to hit a real wall afterwards")
+        assertNotNull(session.quotaNotice, "the same run must still be able to hit a real wall afterwards")
     }
 
     /** A nomination is no reason to act on a phrase the account's own numbers contradict. */
@@ -768,7 +800,7 @@ class AgentSessionsTest {
     }
 
     @Test
-    fun `a phrase the conversation never mentions is the vendor's, and still ends the run`(
+    fun `a phrase the conversation never mentions is the vendor's, and is still acted on`(
         @TempDir tmp: Path,
     ) {
         val state = sessions()
@@ -782,8 +814,8 @@ class AgentSessionsTest {
             QuotaHit("usage limit", "You've hit your usage limit", matched = "You've hit your usage limit"),
         )
 
-        assertTrue(session.ended)
-        assertEquals(EndReason.Quota, session.run.endReason)
+        assertFalse(session.ended)
+        assertNotNull(session.quotaNotice)
     }
 
     /**
@@ -945,8 +977,8 @@ class AgentSessionsTest {
 
         session.onQuotaWall(QuotaHit("usage limit", wall, matched = wall))
 
-        assertTrue(session.ended)
-        assertEquals(EndReason.Quota, session.run.endReason)
+        assertFalse(session.ended)
+        assertNotNull(session.quotaNotice)
     }
 
     /**
@@ -1336,7 +1368,8 @@ class AgentSessionsTest {
         session.onQuotaWall(timed)
 
         assertEquals("claude-bravo", session.account.name, "alpha walled seconds ago")
-        assertTrue(session.ended, "with nowhere rested to go, the user is asked")
+        assertFalse(session.ended, "with nowhere rested to go, the CLI is left running")
+        assertNotNull(session.quotaNotice, "and the user is asked")
     }
 
     /**
@@ -1612,8 +1645,8 @@ class AgentSessionsTest {
     }
 
     /**
-     * And a wall nobody was nominated for ends the run by killing the CLI, which exits like any
-     * other dying process. The choice of where the work goes next is the whole point of the tab
+     * And a run ended for its quota has its CLI killed, which exits like any other dying process.
+     * The choice of where the work goes next is the whole point of the tab
      * staying, so that exit must not take it away.
      */
     @Test
@@ -1622,7 +1655,7 @@ class AgentSessionsTest {
         state.hasRunOut = { true }
         val session = state.open(tmp.toFile(), account("claude-main"))
 
-        session.onQuotaWall(QuotaHit("usage limit", "You've hit your session limit"))
+        session.endRun(EndReason.Quota)
         session.run.session.onExit?.invoke(0)
         javax.swing.SwingUtilities.invokeAndWait { }
 
