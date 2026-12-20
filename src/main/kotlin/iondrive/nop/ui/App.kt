@@ -2532,6 +2532,7 @@ fun App(
                 onClick = { showAccounts = true },
                 onHeight = { usageStripHeight = it },
                 backupDir = agentConfig?.backupDir,
+                sync = sync,
                 spanWidth = toolRegionWidth,
                 modifier = Modifier.align(androidx.compose.ui.Alignment.BottomEnd),
             )

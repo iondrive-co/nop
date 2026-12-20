@@ -37,6 +37,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -48,6 +49,9 @@ import iondrive.nop.agent.Account
 import iondrive.nop.agent.Provider
 import iondrive.nop.agent.Backup
 import iondrive.nop.agent.PaceSource
+import iondrive.nop.agent.ProjectSync
+import iondrive.nop.agent.SyncRole
+import iondrive.nop.agent.SyncView
 import iondrive.nop.agent.UsageReading
 import iondrive.nop.agent.UsageWindow
 import kotlinx.coroutines.delay
@@ -92,7 +96,7 @@ import java.time.format.DateTimeFormatter
  * and mean opposite things.
  */
 @Composable
-fun UsageIndicator(
+internal fun UsageIndicator(
     accounts: List<Account>,
     readings: Map<String, UsageReading>,
     onClick: () -> Unit,
@@ -100,6 +104,8 @@ fun UsageIndicator(
     onHeight: (Dp) -> Unit,
     /** Where agent sessions are backed up to, or null when they are not: see [BackupGlyph]. */
     backupDir: String? = null,
+    /** This project's sync, or null when it is not synced: see [SyncGlyph]. */
+    sync: ProjectSync? = null,
     /**
      * How wide the tool region below is, which is how wide the strip draws. Zero until the region
      * has been measured, and then the strip falls back to a width that fits a few accounts.
@@ -137,9 +143,10 @@ fun UsageIndicator(
         accounts.filterNot { it.provider == Provider.Local }.forEach { account ->
             key(account.name) { UsageChip(account, readings[account.name]) }
         }
-        // One item, so a wrap never puts the backup's mark on a different row from the gear.
+        // One item, so a wrap never puts these marks on a different row from the gear.
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             backupDir?.takeIf { it.isNotBlank() }?.let { BackupGlyph(it, onClick) }
+            sync?.let { SyncGlyph(it, onClick) }
             SettingsGlyph(onClick)
         }
     }
@@ -431,6 +438,79 @@ internal fun backupHealth(dir: String, status: Backup.Status, now: Long = System
             else -> "Backs up to $dir every ${Backup.INTERVAL_MINUTES} minutes, and after each run ends."
         },
     )
+}
+
+/**
+ * Whether this project's agents are being synced, beside the backup's mark and coloured like it.
+ * Only a synced project has one, so its being there is what says the project is synced.
+ */
+@OptIn(ExperimentalJewelApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun SyncGlyph(sync: ProjectSync, onClick: () -> Unit) {
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000)
+            now = System.currentTimeMillis()
+        }
+    }
+    val health = syncHealth(sync.target, sync.view, now)
+    val tint = when {
+        health.failing -> ChangeColors.REMOVED
+        JewelTheme.isDark -> ProjectIconTintDark
+        else -> ProjectIconTintLight
+    }
+    TerminalTooltip(tooltip = { Text(health.line) }) {
+        Row(
+            modifier = Modifier.clickable(onClick = onClick),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Canvas(Modifier.size(14.dp)) { drawSyncIcon(tint, health.failing) }
+        }
+    }
+}
+
+/** What the sync mark says: whether to warn, and the sentence behind it. */
+internal data class SyncHealth(val failing: Boolean, val line: String)
+
+/** Several missed check-ins, which come every 30 seconds: sync has stopped without reporting an error. */
+private const val SYNC_OVERDUE_MS = 3 * 60_000L
+
+internal fun syncHealth(target: String, view: SyncView, now: Long = System.currentTimeMillis()): SyncHealth {
+    val last = view.checked?.toEpochMilli()
+    val lastLine = last?.let { "Last checked ${Ago.of(it, now)}." } ?: "It has not been reached yet."
+    if (view.error != null) return SyncHealth(true, "Syncing this project with $target failed: ${view.error}. $lastLine")
+    if (last != null && now - last > SYNC_OVERDUE_MS) {
+        return SyncHealth(true, "This project has stopped syncing with $target. $lastLine")
+    }
+    if (last == null || view.pending) return SyncHealth(false, "Connecting this project to $target…")
+    val where = when (view.role) {
+        SyncRole.Viewer -> "Its agents run on ${view.lease?.host?.ifEmpty { null } ?: "another machine"}."
+        else -> "Its agents run on this machine."
+    }
+    return SyncHealth(false, "This project is synced with $target. $where $lastLine")
+}
+
+/**
+ * Two arrows chasing each other round a circle, with a "!" inside when sync is not working. Drawn
+ * on the same 16-unit grid as [drawBackupIcon].
+ */
+private fun DrawScope.drawSyncIcon(tint: Color, failing: Boolean) {
+    scale(size.minDimension / 16f, pivot = Offset.Zero) {
+        val stroke = Stroke(width = 1.3f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val arrow = Path().apply {
+            arcTo(Rect(2.5f, 2.5f, 13.5f, 13.5f), 195f, 130f, true)
+            moveTo(12.75f, 2.05f)
+            lineTo(12.5f, 4.85f)
+            lineTo(9.8f, 4.1f)
+        }
+        drawPath(arrow, tint, style = stroke)
+        rotate(180f, pivot = Offset(8f, 8f)) { drawPath(arrow, tint, style = stroke) }
+        if (failing) {
+            drawLine(tint, Offset(8f, 5.6f), Offset(8f, 8.4f), strokeWidth = 1.4f, cap = StrokeCap.Round)
+            drawCircle(tint, radius = 0.9f, center = Offset(8f, 10.6f))
+        }
+    }
 }
 
 /**
