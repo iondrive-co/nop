@@ -39,7 +39,7 @@ fun AgentPanel(
     modelsFor: (Account) -> List<String> = { it.provider.fallbackModels },
     onUpdateAccount: ((Account) -> Unit)? = null,
     onRemoveAccount: ((Account) -> Unit)? = null,
-    onLaunch: (Account) -> Unit,
+    onLaunch: (Account, isPrivate: Boolean) -> Unit,
     onReopen: (PastSession) -> Unit,
     onSettings: () -> Unit,
 ) {
@@ -47,7 +47,7 @@ fun AgentPanel(
     var branch by remember { mutableStateOf<Pair<iondrive.nop.agent.AgentSession, iondrive.nop.agent.ConversationClick>?>(null) }
     DisposableEffect(selected, selected?.run) {
         val terminal = selected?.session
-        if (selected != null) terminal?.onBranchHere = { click -> branch = selected to click }
+        if (selected != null && !selected.isPrivate) terminal?.onBranchHere = { click -> branch = selected to click }
         onDispose { terminal?.onBranchHere = null }
     }
     branch?.let { (source, click) ->
@@ -85,7 +85,7 @@ fun AgentPanel(
             readings = readings,
             modelsFor = modelsFor,
             onUpdateAccount = onUpdateAccount,
-            onHandOver = { draft -> selected.handOver(draft.target, draft = draft) },
+            onHandOver = { draft -> state.handOver(selected, draft) },
         )
         if (selected.handoverPending) Text("Preparing handover…")
         selected.handoverError?.takeUnless { selected.handoverPending }?.let { Text("Handover failed. $it") }
@@ -99,7 +99,7 @@ fun AgentPanel(
                 readings = readings,
                 modelsFor = modelsFor,
                 onUpdateAccount = onUpdateAccount,
-                onSwitch = { draft -> selected.handOver(draft.target, draft = draft) },
+                onSwitch = { draft -> state.handOver(selected, draft) },
             )
         }
         if (showExit) {
@@ -122,16 +122,14 @@ fun AgentPanel(
                     dismissedAt = selected.endedAt
                     selected.startFresh()
                 },
-                onSwitch = { draft ->
-                    selected.handOver(draft.target, draft = draft)
-                },
+                onSwitch = { draft -> state.handOver(selected, draft) },
                 onDismiss = { dismissedAt = selected.endedAt },
                 onClose = { state.close(selected.sessionId) },
             )
         }
         Box(modifier = Modifier.weight(1f)) {
             if (selected.summary.shown) {
-                AgentSummaryView(selected.summary, selected.log.file, onBranchHere = { branch = selected to it })
+                AgentSummaryView(selected.summary, selected.log.file, onBranchHere = { if (!selected.isPrivate) branch = selected to it })
             } else {
                 TerminalView(selected, cards)
             }

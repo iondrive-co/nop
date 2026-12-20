@@ -24,8 +24,8 @@ object Handoff {
     data class Written(val path: Path, val fromScreenOnly: Boolean, val text: String)
 
     /** Builds the handoff from the event log without loading the conversation into memory. */
-    internal fun write(log: EventLog, at: Path): Written =
-        write(log.file, at) { scan -> log.readEvents { it.forEach(scan) } }
+    internal fun write(log: EventLog, at: Path, stagingRoot: Path = Accounts.dataRoot()): Written =
+        write(log.file, at, stagingRoot) { scan -> log.readEvents { it.forEach(scan) } }
 
     /** Builds the handoff from the log at [file], only read: a tab that came from another machine. */
     internal fun writeFromFile(file: Path, at: Path): Written =
@@ -42,13 +42,14 @@ object Handoff {
     private fun write(
         sourceLog: Path,
         at: Path,
+        stagingRoot: Path = Accounts.dataRoot(),
         read: ((AgentEvent) -> Unit) -> Unit,
     ): Written {
         check(isAvailable(at)) { "A handoff or its history already exists at $at" }
         val historyPath = historyPath(at)
         // The staged conversation lets the history open with the task and transcript paths.
         // Stage outside the handoffs tree so backup only sees finished files.
-        val staging = Files.createTempDirectory(OwnerOnly.directory(Accounts.dataRoot()), ".handoff-")
+        val staging = Files.createTempDirectory(OwnerOnly.directory(stagingRoot), ".handoff-")
         val conversation = staging.resolve("conversation.md")
         val history = staging.resolve("history.md")
         val brief = staging.resolve("brief.md")

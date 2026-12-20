@@ -332,6 +332,9 @@ class EventLog private constructor(val file: Path) : AutoCloseable {
         fun open(sessionId: String): EventLog =
             EventLog(sessionsDir().resolve("$sessionId.jsonl"))
 
+        /** A log kept somewhere of its own rather than among the others. See [PrivateRun]. */
+        internal fun openAt(file: Path): EventLog = EventLog(file)
+
         /** Reads a log written earlier, without opening it for writing. */
         fun read(file: Path): List<AgentEvent> = try {
             readEvents(file) { it.toList() }

@@ -44,6 +44,10 @@ internal class UiStallDiagnostics {
                 name = "nop-ui-stalls"
                 maxAge = Duration.ofMinutes(5)
                 maxSize = 32L shl 20
+                // Every program running on the computer with its full command line, written to disk:
+                // what an agent's commands say, a private session's included, is not nop's to keep.
+                disable("jdk.SystemProcess")
+                disable("jdk.ProcessStart")
                 start()
             }
         }.onFailure { log("could not start JFR: $it") }.getOrNull()

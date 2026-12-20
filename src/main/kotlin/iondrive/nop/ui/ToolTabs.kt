@@ -735,9 +735,9 @@ private fun SessionStrip(
                             onClose = { onCloseAgent(agentSession.sessionId) },
                             onRename = { renamingId = agentSession.sessionId },
                             contextMenu = {
-                                listOf(
+                                listOfNotNull(
                                     TabMenuItem.Item("Rename…") { renamingId = agentSession.sessionId },
-                                    TabMenuItem.Submenu(
+                                    if (agentSession.isPrivate) null else TabMenuItem.Submenu(
                                         "Send to project",
                                         if (otherProjects.isEmpty()) {
                                             listOf(TabMenuItem.Item("No other open projects", enabled = false) {})

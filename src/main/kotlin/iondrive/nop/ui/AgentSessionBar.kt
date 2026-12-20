@@ -108,7 +108,7 @@ fun AgentSessionBar(
             )
             Text("·", color = AgentMuted)
             Text(
-                session.account.name,
+                if (session.isPrivate) "${session.account.name} (private)" else session.account.name,
                 color = AgentMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -274,7 +274,8 @@ fun AgentSessionBar(
                         readings = readings,
                         modelsFor = modelsFor,
                         actionLabel = "Hand over",
-                        onHandOver = { target -> run.barDraft = session.handoverDraft(target) },
+                        privateOnly = session.isPrivate,
+                        onHandOver = { target, isPrivate -> run.barDraft = session.handoverDraft(target, isPrivate) },
                         onUpdateAccount = onUpdateAccount,
                     )
                 }

@@ -254,12 +254,12 @@ object SharedMemory {
      * on every run, so a moved data directory or a newer wording is picked up. The rule is the
      * account's, not the project's, so it names the project's file by [PROJECT_ENV].
      */
-    fun installRule(home: Path, dir: Path = dir()) {
+    fun installRule(home: Path, dir: Path = dir(), text: String = instructions(null, dir)) {
         val rule = home.resolve(".gemini").resolve("config").resolve("rules").resolve(RULE_FILE)
         runCatching {
             OwnerOnly.directory(rule.parent)
             val tmp = Files.createTempFile(rule.parent, ".nop-memory", ".md")
-            Files.writeString(tmp, "---\ntrigger: always_on\n---\n\n${instructions(null, dir)}\n")
+            Files.writeString(tmp, "---\ntrigger: always_on\n---\n\n$text\n")
             Files.move(tmp, rule, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
         }.onFailure { Log.warn("could not give $home the shared memory rule: $it") }
     }

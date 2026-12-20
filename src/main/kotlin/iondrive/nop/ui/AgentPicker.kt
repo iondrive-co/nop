@@ -64,8 +64,8 @@ fun AgentPicker(
     onUpdateAccount: ((Account) -> Unit)? = null,
     /** Takes the account out of nop's list, as Settings' Remove does. */
     onRemoveAccount: ((Account) -> Unit)? = null,
-    /** Starts a session carrying the model and reasoning picked for the account. */
-    onLaunch: (Account) -> Unit,
+    /** Starts a session carrying the model and reasoning picked for the account, private if that was ticked. */
+    onLaunch: (Account, isPrivate: Boolean) -> Unit,
     onReopen: (PastSession) -> Unit,
     onSettings: () -> Unit,
 ) {
@@ -211,7 +211,7 @@ private fun AccountCard(
     onPicked: () -> Unit,
     onUpdateAccount: ((Account) -> Unit)?,
     onRemove: (() -> Unit)?,
-    onLaunch: (Account) -> Unit,
+    onLaunch: (Account, isPrivate: Boolean) -> Unit,
 ) {
     // Follow settings changes while retaining choices when no persistence callback is supplied.
     var selected by remember(account.model) { mutableStateOf(account.model ?: DEFAULT_CHOICE) }
@@ -220,6 +220,8 @@ private fun AccountCard(
         model = selected.takeIf { it != DEFAULT_CHOICE },
         reasoning = reasoning.takeIf { it != DEFAULT_CHOICE },
     )
+    // Asked for each session rather than saved with the account, so it is never on unnoticed.
+    var isPrivate by remember { mutableStateOf(false) }
     // Asked once before it happens: this card is clicked to start work, and a Remove taken by a
     // stray click loses the account's model and handover settings with it.
     var confirmingRemove by remember { mutableStateOf(false) }
@@ -243,7 +245,9 @@ private fun AccountCard(
         openDropdown = openDropdown,
         onToggleDropdown = onToggleDropdown,
         actionLabel = "Start",
-        onAction = { onLaunch(chosenAccount) },
+        onAction = { onLaunch(chosenAccount, isPrivate) },
+        isPrivate = isPrivate,
+        onPrivateChange = { isPrivate = it },
         usage = "",
         details = {
             // The same numbers as the corner strip, spelled out: choosing which account to spend the

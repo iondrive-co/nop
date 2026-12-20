@@ -81,6 +81,19 @@ class AgentSessions {
         /** The name the tab starts under, and whether the user chose it. See [reopen]. */
         title: String? = null,
         titleByUser: Boolean = false,
+        /** Keeps the session in memory only. Throws when this computer cannot. See [PrivateRun]. */
+        isPrivate: Boolean = false,
+    ): AgentSession = open(dir, account, seed, resumeId, baselineSha, title, titleByUser, if (isPrivate) PrivateRun.create() else null)
+
+    private fun open(
+        dir: File,
+        account: Account,
+        seed: String?,
+        resumeId: String?,
+        baselineSha: String?,
+        title: String?,
+        titleByUser: Boolean,
+        privateRun: PrivateRun?,
     ): AgentSession {
         val session = AgentSession(
             dir,
@@ -95,6 +108,7 @@ class AgentSessions {
             spentUntil = { of -> spentUntil(of) },
             resumesAfterReset = { of -> resumesAfterReset(of) },
             onExited = { ended -> close(ended.sessionId) },
+            privateRun = privateRun,
         )
         // A new tab has a new log, and this is the only name in it until the CLI offers one. Without
         // it the name would be gone the next time this conversation is reopened from the picker.
@@ -127,10 +141,39 @@ class AgentSessions {
         if (id == null || _sessions.any { it.sessionId == id }) selectedId = id
     }
 
+    /**
+     * Hands [source]'s work over as [draft] says: in its own tab, or, going from an ordinary session to a
+     * private one, in a private tab that takes its place. The ordinary one's record is on disk and can
+     * only go on being kept there, so it is closed like any other and stays among the earlier sessions.
+     */
+    fun handOver(source: AgentSession, draft: HandoverDraft) {
+        if (!draft.isPrivate || source.isPrivate) {
+            source.handOver(draft.target, draft = draft)
+            return
+        }
+        val privateRun = runCatching { PrivateRun.create() }.getOrElse {
+            source.handoverError = it.message ?: it.javaClass.simpleName
+            return
+        }
+        val wasStarted = source.run.session.isStarted
+        val colors = source.run.session.themeColors
+        source.handOver(draft.target, draft = draft, into = privateRun, start = { seed, _ ->
+            val index = _sessions.indexOf(source)
+            check(index >= 0) { "The outgoing tab is no longer open" }
+            val shown = selectedId
+            val opened = open(source.projectDir, draft.target, seed, null, source.baselineSha, source.title, source.titleIsUsers, privateRun)
+            close(source.sessionId)
+            move(_sessions.indexOf(opened), index)
+            if (shown != source.sessionId) selectedId = shown
+            if (wasStarted) opened.startTerminal(colors)
+        }).whenComplete { _, error -> if (error != null) privateRun.close() }
+    }
+
     /** The caller creates the native branch off the UI thread before shelving the source. */
     fun branch(source: AgentSession, point: ConversationBranchPoint, nativeId: String?, question: String): AgentSession {
         require(question.isNotBlank())
         check(source in _sessions) { "The original conversation has been closed." }
+        check(!source.isPrivate) { "A private session cannot be branched." }
         val index = _sessions.indexOf(source)
         source.shelveForBranch()
         return open(source.projectDir, point.account, seed = question, resumeId = nativeId,

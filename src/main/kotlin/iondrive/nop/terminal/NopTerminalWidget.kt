@@ -637,8 +637,12 @@ internal class NopTerminalPanel(
         }
     }
 
+    /** Where a pasted image is kept. Null for the usual [dropsDir]. */
+    var imageDir: java.nio.file.Path? = null
+
+    /** Called while the panel is still being built, so the handler asks for the folder when it needs it. */
     override fun createCopyPasteHandler(): TerminalCopyPasteHandler =
-        NopTerminalCopyPasteHandler()
+        NopTerminalCopyPasteHandler { imageDir }
 
     /**
      * Substitutes a face that has the glyph whenever JetBrains Mono does not — see
@@ -939,7 +943,9 @@ internal object TerminalGlyphFallback {
  * Also handles dropped/copied file lists from the clipboard. If neither an image nor files are
  * present, delegates to [DefaultTerminalCopyPasteHandler] for standard text paste.
  */
-internal class NopTerminalCopyPasteHandler : DefaultTerminalCopyPasteHandler() {
+internal class NopTerminalCopyPasteHandler(
+    private val imageDir: () -> java.nio.file.Path? = { null },
+) : DefaultTerminalCopyPasteHandler() {
 
     override fun getContents(useSystemSelectionClipboard: Boolean): String? {
         val clipboard = if (useSystemSelectionClipboard) {
@@ -953,7 +959,7 @@ internal class NopTerminalCopyPasteHandler : DefaultTerminalCopyPasteHandler() {
         if (runCatching { clipboard.isDataFlavorAvailable(DataFlavor.imageFlavor) }.getOrDefault(false)) {
             val image = runCatching { clipboard.getData(DataFlavor.imageFlavor) as? Image }.getOrNull()
             if (image != null) {
-                val saved = saveImageToTemp(image)
+                val saved = saveImageToTemp(image, imageDir())
                 if (saved != null) {
                     return quoteForPrompt(saved.toAbsolutePath().toString()) + " "
                 }

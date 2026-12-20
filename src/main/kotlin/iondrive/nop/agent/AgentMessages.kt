@@ -148,7 +148,7 @@ object AgentMessages {
     private val pump = Timer(PUMP_MS) { pump(System.currentTimeMillis()) }.apply { isRepeats = true }
 
     /** Every agent tab in every project. Replaced in tests. */
-    internal var sessions: () -> List<AgentSession> = { AgentSessionStore.all() }
+    internal var sessions: () -> List<AgentSession> = { AgentSessionStore.all().filterNot { it.isPrivate } }
 
     /** Read from [Settings] once per project; [autoDeliverRevision] is what Compose watches. */
     private val autoDeliverCache = HashMap<File, Boolean>()

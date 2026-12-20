@@ -42,13 +42,15 @@ object Spawn {
         seed: String? = null,
         resumeId: String? = null,
         mcp: McpServers.Launch = McpServers.Launch.NONE,
+        /** For a private session, whose CLI is to use nothing that leads out of it. See [PrivateRun]. */
+        isPrivate: Boolean = false,
     ): AgentCommand = when (account.provider) {
-        Provider.Anthropic, Provider.Local -> claude(account, projectDir, seed, resumeId, mcp)
-        Provider.OpenAI -> codex(account, projectDir, seed, resumeId, mcp)
-        Provider.Antigravity -> antigravity(account, projectDir, seed, resumeId)
+        Provider.Anthropic, Provider.Local -> claude(account, projectDir, seed, resumeId, mcp, isPrivate)
+        Provider.OpenAI -> codex(account, projectDir, seed, resumeId, mcp, isPrivate)
+        Provider.Antigravity -> antigravity(account, projectDir, seed, resumeId, isPrivate)
     }
 
-    private fun claude(account: Account, projectDir: File, seed: String?, resumeId: String?, mcp: McpServers.Launch): AgentCommand {
+    private fun claude(account: Account, projectDir: File, seed: String?, resumeId: String?, mcp: McpServers.Launch, isPrivate: Boolean): AgentCommand {
         val argv = mutableListOf(CliTools.resolve(Provider.Anthropic), "--permission-mode", "bypassPermissions")
         if (account.provider == Provider.Anthropic) {
             account.model?.takeIf { it != DEFAULT_CHOICE }?.let { argv += listOf("--model", it) }
@@ -64,7 +66,14 @@ object Spawn {
 
         // The text itself, not --append-system-prompt-file: the CLI carries appended text into a fork
         // of the session, but refuses to fork one whose system prompt came from a file.
-        argv += listOf("--append-system-prompt", SharedMemory.instructions(projectDir.toPath()))
+        argv += listOf(
+            "--append-system-prompt",
+            if (isPrivate) PrivateRun.INSTRUCTIONS else SharedMemory.instructions(projectDir.toPath()),
+        )
+        // The project's own hooks and servers are programs somebody else chose to run on what is said here.
+        if (isPrivate) {
+            argv += listOf("--setting-sources", "user", "--strict-mcp-config", "--disallowedTools=WebSearch,WebFetch")
+        }
         // The user's own servers, which CLAUDE_CONFIG_DIR hides from this run — see McpServers.
         mcp.claudeConfig?.let { argv += listOf("--mcp-config", it.toString()) }
 
@@ -99,17 +108,16 @@ object Spawn {
      * the CLI, and nop learns the name from
      * [the tailer][iondrive.nop.agent.transcript.AntigravityTailer].
      */
-    private fun antigravity(account: Account, projectDir: File, seed: String?, resumeId: String?): AgentCommand {
+    private fun antigravity(account: Account, projectDir: File, seed: String?, resumeId: String?, isPrivate: Boolean): AgentCommand {
         val argv = mutableListOf(
             CliTools.resolve(Provider.Antigravity),
             "--dangerously-skip-permissions",
             "--add-dir",
             projectDir.absolutePath,
-            // The memory's own directory, or the CLI won't open its files outside the project.
-            // The instructions that point at it arrive as a rule — see SharedMemory.installRule.
-            "--add-dir",
-            SharedMemory.dir().toString(),
         )
+        // The memory's own directory, or the CLI won't open its files outside the project.
+        // The instructions that point at it arrive as a rule — see SharedMemory.installRule.
+        if (!isPrivate) argv += listOf("--add-dir", SharedMemory.dir().toString())
 
         // The model and the effort are one choice here, not two. `agy`'s model ids carry the effort
         // inside them — `gemini-3.1-pro-low` *is* the low-effort build of that model — and the CLI
@@ -152,6 +160,7 @@ object Spawn {
         seed: String?,
         resumeId: String?,
         mcp: McpServers.Launch,
+        isPrivate: Boolean,
     ): AgentCommand {
         val argv = mutableListOf(
             CliTools.resolve(Provider.OpenAI),
@@ -185,7 +194,9 @@ object Spawn {
             ?.let { argv += listOf("-c", "model_reasoning_effort=\"$it\"") }
         // A developer message is Codex's one per-run way in for extra instructions. It replaces any
         // `developer_instructions` in the account's own config.toml for runs nop starts.
-        argv += listOf("-c", "developer_instructions=${tomlString(SharedMemory.instructions(projectDir.toPath()))}")
+        val instructions = if (isPrivate) PrivateRun.INSTRUCTIONS else SharedMemory.instructions(projectDir.toPath())
+        argv += listOf("-c", "developer_instructions=${tomlString(instructions)}")
+        if (isPrivate) argv += listOf("-c", "web_search=\"disabled\"")
         argv += McpServers.codexOverrides(mcp.servers, mcp.codexConfigured)
 
         // `resume` is a subcommand, so it follows the options rather than joining them.

@@ -36,7 +36,7 @@ import javax.imageio.ImageIO
  * at is a network fetch the user did not ask for, and the path that came back would be of something
  * nop chose to go and get.
  */
-internal class TerminalFileDrop(private val onPaths: (List<String>) -> Unit) : DropTargetAdapter() {
+internal class TerminalFileDrop(private val imageDir: Path? = null, private val onPaths: (List<String>) -> Unit) : DropTargetAdapter() {
 
     override fun dragEnter(event: DropTargetDragEvent) = acceptOrReject(event)
 
@@ -82,7 +82,7 @@ internal class TerminalFileDrop(private val onPaths: (List<String>) -> Unit) : D
         }
         if (transferable.isDataFlavorSupported(DataFlavor.imageFlavor)) {
             val image = transferable.getTransferData(DataFlavor.imageFlavor) as? Image
-            saveImageToTemp(image)?.let { return listOf(it.toAbsolutePath().toString()) }
+            saveImageToTemp(image, imageDir)?.let { return listOf(it.toAbsolutePath().toString()) }
         }
         return emptyList()
     }
@@ -142,11 +142,11 @@ internal fun dropsDir(): Path {
  * or snipped to be looked at is not part of the repository, and a file nop drops into the
  * working tree is one the user has to notice and delete — possibly after committing it.
  */
-internal fun saveImageToTemp(image: Image?): Path? {
+internal fun saveImageToTemp(image: Image?, into: Path? = null): Path? {
     if (image == null) return null
     val rendered = image as? RenderedImage ?: rasterizeImage(image) ?: return null
     return runCatching {
-        val dir = dropsDir()
+        val dir = into ?: dropsDir()
         Files.createTempFile(dir, "image-", ".png").also { file ->
             Files.newOutputStream(file).use { out ->
                 check(ImageIO.write(rendered, "png", out)) { "no PNG writer" }

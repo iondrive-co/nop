@@ -111,6 +111,8 @@ object AgentSessionStore {
         if (!ProjectSyncStore.settled(fromKey) || !ProjectSyncStore.settled(toKey)) return null
 
         val fromEntry = byRoot[fromKey] ?: return null
+        // Its sandbox is built around the project it started in.
+        if (fromEntry.sessions.sessions.any { it.sessionId == sessionId && it.isPrivate }) return null
         val session = fromEntry.sessions.detach(sessionId) ?: return null
 
         val toEntry = byRoot.getOrPut(toKey) { Entry(AgentSessions()) }

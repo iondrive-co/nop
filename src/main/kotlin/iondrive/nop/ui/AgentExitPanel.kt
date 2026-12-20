@@ -160,7 +160,8 @@ fun AgentExitPanel(
                     readings = readings,
                     modelsFor = modelsFor,
                     actionLabel = "Switch",
-                    onHandOver = { target -> run.exitDraft = session.handoverDraft(target) },
+                    privateOnly = session.isPrivate,
+                    onHandOver = { target, isPrivate -> run.exitDraft = session.handoverDraft(target, isPrivate) },
                     onUpdateAccount = onUpdateAccount,
                 )
             }
@@ -230,7 +231,8 @@ fun AgentQuotaPanel(
                     readings = readings,
                     modelsFor = modelsFor,
                     actionLabel = "Switch",
-                    onHandOver = { target -> run.exitDraft = session.handoverDraft(target) },
+                    privateOnly = session.isPrivate,
+                    onHandOver = { target, isPrivate -> run.exitDraft = session.handoverDraft(target, isPrivate) },
                     onUpdateAccount = onUpdateAccount,
                 )
             }

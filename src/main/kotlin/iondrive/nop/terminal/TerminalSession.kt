@@ -78,6 +78,8 @@ class TerminalSession private constructor(
     private val screenClearsStartUpdates: Boolean = false,
     private val preserveScrollback: Boolean = false,
     private val prepareCommand: (() -> AgentCommand)? = null,
+    /** Where images pasted, dropped or snipped into this terminal are kept. Null for the usual [dropsDir]. */
+    private val imageDir: Path? = null,
 ) {
     /** Whether the child process is currently alive. Compose-observable so the header updates. */
     var running: Boolean by mutableStateOf(adopted?.pty?.isAlive == true)
@@ -310,6 +312,7 @@ class TerminalSession private constructor(
         // that drawing: a terminal of any other size would wrap it into nonsense before the panel
         // has even been laid out.
         val w = NopTerminalWidget(adopted?.columns ?: INITIAL_COLUMNS, adopted?.rows ?: INITIAL_ROWS, s)
+        (w.terminalPanel as? NopTerminalPanel)?.imageDir = imageDir
         w.onBranchHere = onBranchHere
         (w.terminalPanel as NopTerminalPanel).apply {
             preserveScrollback = this@TerminalSession.preserveScrollback
@@ -333,7 +336,7 @@ class TerminalSession private constructor(
             w.terminalPanel.dropTarget = DropTarget(
                 w.terminalPanel,
                 DnDConstants.ACTION_COPY,
-                TerminalFileDrop { paths ->
+                TerminalFileDrop(imageDir) { paths ->
                     // A trailing space so a second drop doesn't run into the first, and focus so the
                     // next keystroke — usually Enter — goes to the terminal rather than to whatever the
                     // drag started from.
@@ -570,7 +573,7 @@ class TerminalSession private constructor(
      */
     fun snipArea() {
         settings?.nudgeActive()
-        ScreenSnip.start { path ->
+        ScreenSnip.start(imageDir = imageDir) { path ->
             sendText(quoteForPrompt(path.toAbsolutePath().toString()) + " ")
             requestFocus()
         }
@@ -1047,6 +1050,7 @@ class TerminalSession private constructor(
             clearsStartUpdates: Boolean = false,
             screenClearsStartUpdates: Boolean = false,
             prepareCommand: (() -> AgentCommand)? = null,
+            imageDir: Path? = null,
         ): TerminalSession =
             TerminalSession(
                 title = title,
@@ -1061,6 +1065,7 @@ class TerminalSession private constructor(
                 screenClearsStartUpdates = screenClearsStartUpdates,
                 preserveScrollback = true,
                 prepareCommand = prepareCommand,
+                imageDir = imageDir,
             )
 
         /** The PTY master behind [proc], for a process whose master this nop can name. */

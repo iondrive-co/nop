@@ -20,7 +20,11 @@ internal object CodexLaunch {
         return separator < 0 || limit !in command.argv.drop(separator + 1)
     }
 
-    fun wrap(command: AgentCommand, socketDirectory: Path? = AgentSocket.socketDir()): AgentCommand {
+    fun wrap(
+        command: AgentCommand,
+        socketDirectory: Path? = AgentSocket.socketDir(),
+        scriptDirectory: Path = Accounts.dataRoot().resolve("bin"),
+    ): AgentCommand {
         if (System.getProperty("os.name").startsWith("Windows", true)) return command
         val dir = socketDirectory ?: return command
         val name = "cx-${UUID.randomUUID().toString().replace("-", "")}.sock"
@@ -33,7 +37,7 @@ internal object CodexLaunch {
         }
         val body = javaClass.getResourceAsStream("/agent/codex-terminal.sh")!!.use { it.readBytes() }
         val hash = MessageDigest.getInstance("SHA-256").digest(body).take(6).joinToString("") { "%02x".format(it) }
-        val script = Accounts.dataRoot().resolve("bin/codex-terminal-$hash.sh")
+        val script = scriptDirectory.resolve("codex-terminal-$hash.sh")
         if (!Files.isRegularFile(script)) {
             OwnerOnly.directory(script.parent)
             val temporary = Files.createTempFile(script.parent, ".codex-terminal", ".sh")

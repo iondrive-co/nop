@@ -193,6 +193,8 @@ fun main(args: Array<String>) {
     // window, so it can raise the one that already holds the project rather than opening a second.
     if (adoptFrom == null && SingleInstance.tryForward(argPaths, Settings.configRoot)) exitProcess(0)
     LinuxMemoryScope.start(args, adopting = adoptFrom != null)
+    // Before any window, so before this nop can have a private session of its own.
+    runCatching { iondrive.nop.agent.PrivateRun.sweep() }.onFailure { Log.warn("could not look for old private sessions: $it") }
     LinuxSoftwareRendering.start(args, adopting = adoptFrom != null)
     if (adoptFrom != null && !Handover.adopt(adoptFrom) && SingleInstance.tryForward(argPaths, Settings.configRoot)) exitProcess(0)
 

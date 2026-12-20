@@ -30,6 +30,9 @@ import java.nio.file.StandardCopyOption
 internal object VendorConfig {
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
 
+    private const val SKIP_BYPASS_KEY = "skipDangerousModePermissionPrompt"
+    private const val TRUSTED_KEY = "hasTrustDialogAccepted"
+
     private const val ONBOARDING_KEY = "hasCompletedOnboarding"
 
     /**
@@ -47,7 +50,7 @@ internal object VendorConfig {
     private const val DIFF_SIDEBAR_KEY = "diffSidebarOpen"
 
     /** Does whatever [account]'s provider needs before an interactive run. Safe to call every time. */
-    fun prepareForInteractive(account: Account) {
+    fun prepareForInteractive(account: Account, isPrivate: Boolean = false) {
         when (account.provider) {
             Provider.Local -> settle(account.homePath.resolve(".claude.json"))
             Provider.Anthropic -> {
@@ -59,7 +62,7 @@ internal object VendorConfig {
             // the shared memory's instructions, which this CLI takes only as a rule in its home.
             Provider.Antigravity -> {
                 Antigravity.prepareHome(account)
-                SharedMemory.installRule(account.homePath)
+                if (isPrivate) SharedMemory.installRule(account.homePath, text = PrivateRun.INSTRUCTIONS) else SharedMemory.installRule(account.homePath)
             }
             // Codex defaults modern models to "priority" (Fast mode) when service_tier is unset in
             // config.toml. Settle config.toml so it defaults to standard processing unless opted in.
@@ -68,6 +71,35 @@ internal object VendorConfig {
                 settleCodex(account.homePath.resolve(".codex").resolve("config.toml"))
             }
         }
+    }
+
+    /**
+     * Gives the empty home of a private session in [projectDir] the answers [from] already has to what
+     * Claude Code and Codex ask the first time: whether the folder is trusted, and whether running
+     * without permission prompts is understood. A question not answered there is still asked. The model
+     * and reasoning the CLI was left on come too, being what "default" means on the account's card.
+     *
+     * Only those. The rest of the settings name hooks and servers, which are programs to run.
+     */
+    internal fun carryAnswers(from: Account, to: Account, projectDir: Path) {
+        fun read(home: Path, name: String): JsonObject? =
+            runCatching { json.parseToJsonElement(Files.readString(home.resolve(name))).obj() }.getOrNull()
+        fun write(name: String, value: JsonObject) =
+            Files.writeString(OwnerOnly.file(to.homePath.resolve(name)), json.encodeToString(JsonObject.serializer(), value))
+
+        // Once per home: a later run in the same tab has what the CLI has put there since.
+        if (from.provider == Provider.OpenAI) return carryCodexAnswers(from, to, projectDir)
+        if (!from.provider.usesClaude || Files.exists(to.homePath.resolve(".claude.json"))) return
+        runCatching {
+            val settings = read(from.homePath, "settings.json").orEmpty().filterKeys { it in CARRIED_SETTINGS }
+            if (settings.isNotEmpty()) write("settings.json", JsonObject(settings))
+            val trusted = read(from.homePath, ".claude.json")?.get("projects").obj().orEmpty().filter { (path, project) ->
+                project.obj()?.get(TRUSTED_KEY)?.bool() == true && projectDir.startsWith(Path.of(path))
+            }.keys
+            write(".claude.json", buildJsonObject {
+                put("projects", buildJsonObject { trusted.forEach { put(it, buildJsonObject { put(TRUSTED_KEY, true) }) } })
+            })
+        }.onFailure { Log.warn("could not carry ${from.name}'s answers into a private session: $it") }
     }
 
     /**
@@ -121,6 +153,29 @@ internal object VendorConfig {
      * Setting `fast_default_opt_out = true` under `[notice]` prevents Codex from prompting to opt
      * into fast defaults when updated.
      */
+    private fun carryCodexAnswers(from: Account, to: Account, projectDir: Path) {
+        val file = to.homePath.resolve(".codex").resolve("config.toml")
+        val real = from.homePath.resolve(".codex").resolve("config.toml")
+        if (Files.exists(file) || !Files.isRegularFile(real)) return
+        runCatching {
+            val lines = Files.readString(real).lines()
+            val firstTable = lines.indexOfFirst { TOML_TABLE_HEADER_REGEX.containsMatchIn(it) }.let { if (it < 0) lines.size else it }
+            val defaults = lines.take(firstTable).filter { CODEX_DEFAULTS_REGEX.containsMatchIn(it) }
+            val trusted = lines.indices.filter { at ->
+                val path = CODEX_PROJECT_REGEX.find(lines[at])?.groupValues?.get(1) ?: return@filter false
+                projectDir.startsWith(Path.of(path)) && lines.drop(at + 1)
+                    .takeWhile { !TOML_TABLE_HEADER_REGEX.containsMatchIn(it) }.any { CODEX_TRUSTED_REGEX.containsMatchIn(it) }
+            }.flatMap { listOf(lines[it], "trust_level = \"trusted\"") }
+            OwnerOnly.directory(file.parent)
+            Files.writeString(OwnerOnly.file(file), (defaults + trusted).joinToString("\n", postfix = "\n"))
+        }.onFailure { Log.warn("could not carry ${from.name}'s answers into a private session: $it") }
+    }
+
+    private val CODEX_DEFAULTS_REGEX = Regex("""^\s*(model|model_reasoning_effort)\s*=""")
+    private val CODEX_PROJECT_REGEX = Regex("""^\s*\[projects\.["'](.+)["']]""")
+    private val CODEX_TRUSTED_REGEX = Regex("""^\s*trust_level\s*=\s*["']trusted["']""")
+    private val CARRIED_SETTINGS = setOf(SKIP_BYPASS_KEY, "model", "effortLevel", "modelSettings")
+
     internal fun settleCodex(file: Path) {
         val existing = if (Files.isRegularFile(file)) {
             runCatching { Files.readString(file) }.getOrNull()

@@ -47,7 +47,13 @@ data class AutoHandover(val from: String, val to: String, val kind: String)
  * A handover the user has chosen but not yet sent: the prompt the incoming CLI will be started with,
  * shown for editing first, and the summary path that prompt names. See [AgentSession.handoverDraft].
  */
-data class HandoverDraft(val target: Account, val path: Path, val prompt: String)
+data class HandoverDraft(
+    val target: Account,
+    val path: Path,
+    val prompt: String,
+    /** Whether [target] carries on in a private session. See [PrivateRun]. */
+    val isPrivate: Boolean = false,
+)
 
 data class ResumeWait(val account: String, val kind: String, val resumeAt: Instant, val resetKnown: Boolean)
 
@@ -247,7 +253,15 @@ class AgentSession(
      * rather than start — see [handOff]. Null for every other session.
      */
     adoption: Pair<Handover.AgentRecord, Adopted>? = null,
+    /**
+     * Where a private session keeps everything, in memory and gone when its tab closes: it is never
+     * saved, backed up, synced or messaged, and handed over only inside this tab. Null for an
+     * ordinary one. The session closes it.
+     */
+    private val privateRun: PrivateRun? = null,
 ) : TerminalTab {
+
+    val isPrivate: Boolean get() = privateRun != null
 
     /**
      * What this tab's runs carry in their environment to prove to [AgentSocket] which tab they are.
@@ -268,13 +282,13 @@ class AgentSession(
      * Persisted before delivery, including a message in flight until its receipt is confirmed.
      */
     val inbox = androidx.compose.runtime.mutableStateListOf<AgentMessages.Held>().apply {
-        (adoption?.first?.inbox ?: AgentInboxStore.load(sessionId)).orEmpty().forEach { add(AgentMessages.Held.of(it)) }
+        (adoption?.first?.inbox ?: if (isPrivate) null else AgentInboxStore.load(sessionId)).orEmpty().forEach { add(AgentMessages.Held.of(it)) }
     }
     internal var inFlightMessage: AgentMessages.Held? = null
 
     internal fun persistInbox(done: (Throwable?) -> Unit = { error ->
         if (error != null) Log.warn("could not save agent inbox $shortId: $error")
-    }) = AgentInboxStore.saveLater(sessionId, inboxRecords(), done)
+    }) = if (isPrivate) done(null) else AgentInboxStore.saveLater(sessionId, inboxRecords(), done)
 
     private fun inboxRecords() = (listOfNotNull(inFlightMessage) + inbox).distinctBy { it.id }.map { it.record() }
 
@@ -283,7 +297,7 @@ class AgentSession(
      * handoff between them possible at all. Written by the tailer, and by the terminal tap while a
      * run has produced no transcript event yet.
      */
-    val log: EventLog = EventLog.open(sessionId).also {
+    val log: EventLog = (privateRun?.let { EventLog.openAt(it.logFile) } ?: EventLog.open(sessionId)).also {
         it.append(
             AgentEvent.SessionStarted(
                 projectPath = projectDir.absolutePath,
@@ -382,7 +396,7 @@ class AgentSession(
      * quietly replaced a minute later is worse than no rename at all — including a minute later on
      * the other side of a restart, which is why it is written to the state file beside the name.
      */
-    private var titleIsUsers by mutableStateOf(titleByUser)
+    internal var titleIsUsers by mutableStateOf(titleByUser)
 
     /** A request names an untitled tab; explicit names and handovers retain their own titles. */
     internal fun titleFromPrompt(
@@ -806,7 +820,7 @@ class AgentSession(
      * Eagerly starts the terminal process for the current run so it works in the background even if
      * this tab is not currently focused (e.g. user is focused on another project or tab during handover).
      */
-    private fun startTerminal(colors: Triple<Color, Color, Color>? = null) {
+    internal fun startTerminal(colors: Triple<Color, Color, Color>? = null) {
         if (GraphicsEnvironment.isHeadless()) return
         val currentRun = run
         if (run === currentRun && !ended) {
@@ -839,7 +853,7 @@ class AgentSession(
         noteChange(live, Activity.Ended)
         Usage.invalidate(run.account)
         // The CLI has just written its last lines, which is when a copy of them is worth having.
-        Backup.requestSoon()
+        if (!isPrivate) Backup.requestSoon()
     }
 
     /** Keeps the original tab and native history available while a branch becomes active. */
@@ -856,9 +870,11 @@ class AgentSession(
      * The prompt a handover to [target] would start it with, for the user to edit before
      * [handOver] sends it. Nothing is written yet: the summary is built when the handover happens.
      */
-    fun handoverDraft(target: Account): HandoverDraft {
-        val path = Handoff.nextPath(sessionId)
-        return HandoverDraft(target, path, Handoff.seedPrompt(run.account.provider, path))
+    fun handoverDraft(target: Account, toPrivate: Boolean = isPrivate): HandoverDraft {
+        // A private session opened from an ordinary one has no folder yet: [handOver] puts its name in.
+        val root = privateRun?.dir ?: PrivateRun.placeholder().takeIf { toPrivate } ?: Accounts.dataRoot()
+        val path = Handoff.nextPath(sessionId, root)
+        return HandoverDraft(target, path, Handoff.seedPrompt(run.account.provider, path), isPrivate || toPrivate)
     }
 
     /**
@@ -868,11 +884,19 @@ class AgentSession(
      * The summary is written before the new CLI starts, and the prompt is one line naming the file,
      * so a handoff that reads badly leaves something on disk to look at rather than only a process
      * that has already exited.
+     *
+     * [into] is the private session the work goes to, whose memory the summary is written in; a
+     * private session's own when it has one. [start] opens the new provider, in this tab unless
+     * [AgentSessions.handOver] says otherwise.
      */
     fun handOver(
         target: Account,
         reason: EndReason = EndReason.Switched,
         draft: HandoverDraft? = null,
+        into: PrivateRun? = privateRun,
+        start: (seed: String, written: Handoff.Written) -> Unit = { seed, written ->
+            switchTo(target, seed = seed, reason = reason, seededFromHandoff = true, handoffPath = written.path.toString())
+        },
     ): CompletableFuture<Handoff.Written> {
         if (switching) return CompletableFuture.failedFuture(IllegalStateException("A handover is already in progress"))
         val outgoing = run
@@ -888,8 +912,9 @@ class AgentSession(
                 outgoing.follower?.stop()
                 transcriptDrained = true
                 // Build from everything the outgoing CLI wrote, including its last transcript records.
-                val at = draft?.path?.takeIf { Handoff.isAvailable(it) } ?: Handoff.nextPath(sessionId)
-                Handoff.write(log, at)
+                val root = into?.dir ?: Accounts.dataRoot()
+                val at = draft?.path?.takeIf { (into == null || it.startsWith(root)) && Handoff.isAvailable(it) } ?: Handoff.nextPath(sessionId, root)
+                Handoff.write(log, at, stagingRoot = root)
             }
             SwingUtilities.invokeLater {
                 if (run !== outgoing || outgoing.session.isDisposed) {
@@ -904,7 +929,7 @@ class AgentSession(
                         ?.replace(draft.path.toAbsolutePath().toString(), written.path.toAbsolutePath().toString())
                         ?.takeIf { it.isNotBlank() }
                         ?: Handoff.seedPrompt(outgoing.account.provider, written.path)
-                    switchTo(target, seed = seed, reason = reason, seededFromHandoff = true, handoffPath = written.path.toString())
+                    start(seed, written)
                     written
                 }.fold({ written ->
                     handoverPending = false
@@ -924,7 +949,10 @@ class AgentSession(
     var handoverPending by mutableStateOf(false)
         private set
     var handoverError by mutableStateOf<String?>(null)
-        private set
+        internal set
+
+    /** [text] off the screen as nop's own log may have it, which is a file: not at all from a private session. */
+    private fun forLog(text: String): String = if (isPrivate) "(private)" else text
 
     /**
      * What happens when the vendor says it will not continue.
@@ -953,7 +981,7 @@ class AgentSession(
         if (current.isResume && !current.userPromptSubmitted) {
             Log.info(
                 "ignoring quota wall on ${current.account.name}: session was resumed to view and no " +
-                    "question has been submitted yet — ${hit.line}",
+                    "question has been submitted yet — ${forLog(hit.line)}",
             )
             quotaWatcher.reset()
             return
@@ -999,7 +1027,7 @@ class AgentSession(
         if (waitedOutAt != null && verdict != QuotaEcho.Verdict.Refused) {
             Log.info(
                 "ignoring a usage-limit phrase on ${current.account.name}: it is the wall this run " +
-                    "waited out at $waitedOutAt, redrawn, and the CLI has filed no refusal since — ${hit.line}",
+                    "waited out at $waitedOutAt, redrawn, and the CLI has filed no refusal since — ${forLog(hit.line)}",
             )
             quotaWatcher.reset()
             return
@@ -1008,7 +1036,7 @@ class AgentSession(
             Log.warn(
                 "ignoring a usage-limit phrase on ${current.account.name}: the account still has " +
                     "quota, so this is output the agent was showing rather than the vendor " +
-                    "refusing — ${hit.line}",
+                    "refusing — ${forLog(hit.line)}",
             )
             // Armed again for the rest of the run, and with the tail it matched on dropped so the
             // same text cannot re-fire the moment the next byte lands.
@@ -1019,7 +1047,7 @@ class AgentSession(
             QuotaEcho.Verdict.Refused -> "the CLI filed the refusal"
             QuotaEcho.Verdict.Said -> {
                 Log.warn(
-                    "ignoring a usage-limit phrase on ${current.account.name}: \"${hit.matched}\" is " +
+                    "ignoring a usage-limit phrase on ${current.account.name}: \"${forLog(hit.matched)}\" is " +
                         "in the agent's own reply from moments ago, and the CLI has filed no refusal",
                 )
                 quotaWatcher.reset()
@@ -1032,7 +1060,7 @@ class AgentSession(
                 // the same question, and two of them are not weaker than one.
                 verdict == QuotaEcho.Verdict.Shown -> {
                     Log.warn(
-                        "ignoring a usage-limit phrase on ${current.account.name}: \"${hit.matched}\" " +
+                        "ignoring a usage-limit phrase on ${current.account.name}: \"${forLog(hit.matched)}\" " +
                             "is in this session's own transcript and the CLI has filed no refusal this " +
                             "run, so it is output the agent was showing rather than the vendor refusing",
                     )
@@ -1064,7 +1092,7 @@ class AgentSession(
         if (untilReset != null && untilReset <= WAIT_FOR_RESET) {
             Log.info(
                 "agent quota wall on ${current.account.name} ($why), but it resets in " +
-                    "${untilReset.seconds}s; waiting for that rather than handing over: ${hit.line}",
+                    "${untilReset.seconds}s; waiting for that rather than handing over: ${forLog(hit.line)}",
             )
             current.waitedOutWallAt = now
             javax.swing.Timer(untilReset.toMillis().toInt() + REARM_SLACK_MS) {
@@ -1079,7 +1107,7 @@ class AgentSession(
             Log.info(
                 "agent quota wall on ${current.account.name} ($why); waiting " +
                     (resetAt?.let { "for its reset at $it" } ?: "${RESUME_RECHECK.toMinutes()} min, as nothing says when it resets") +
-                    ", then telling it to resume: ${hit.line}",
+                    ", then telling it to resume: ${forLog(hit.line)}",
             )
             // Redraws of this wall while the CLI sits at it are this wall, not a new one.
             current.waitedOutWallAt = now
@@ -1092,7 +1120,7 @@ class AgentSession(
             return
         }
 
-        Log.info("agent quota wall on ${current.account.name} ($why): ${hit.line}")
+        Log.info("agent quota wall on ${current.account.name} ($why): ${forLog(hit.line)}")
         current.quota = hit
         spent[current.account.name] = now
 
@@ -1197,6 +1225,7 @@ class AgentSession(
      * strip in the same breath, so it never reaches this at all.
      */
     fun asOpenAgent(): Settings.OpenAgent? {
+        if (isPrivate) return null
         // A restart during summary preparation can still reopen the outgoing conversation.
         if (ended && !handoverPending && run.endReason != EndReason.Killed) return null
         val native = run.nativeSessionId.orEmpty()
@@ -1231,6 +1260,7 @@ class AgentSession(
      * command is the whole difference, and it is the same variable nop itself launches with.
      */
     fun resumeCommand(): String? {
+        if (isPrivate) return null
         val native = run.nativeSessionId ?: return null
         val home = account.home
         return when (account.provider) {
@@ -1258,6 +1288,8 @@ class AgentSession(
      */
     fun handOff(root: Path, projects: List<Path>, selected: Boolean): Pair<Handover.AgentRecord, PtyHandoff>? {
         val current = run
+        // The next nop would need a record of it on disk to take it up.
+        if (isPrivate) return null
         if (ended || current.endReason != null) return null
         val pty = current.session.handOff() ?: return null
         handedOver = true
@@ -1309,9 +1341,12 @@ class AgentSession(
         endRun(EndReason.Killed)
         settleTimer?.stop()
         stopResumeWait()
+        // Its folder can only be emptied once nothing is left running to write to it.
+        if (isPrivate) runCatching { run.session.killAndWait() }.onFailure { Log.warn("private session $shortId: $it") }
         run.session.dispose()
         CodexLaunch.cleanup(run.command)
         log.close()
+        privateRun?.close()
     }
 
     /**
@@ -1322,7 +1357,7 @@ class AgentSession(
     private fun inLastModel(account: Account, resumeId: String): Account {
         // Vendor telemetry records what ran, not who authorized a model change.
         if (account.provider == Provider.OpenAI || account.provider == Provider.Local) return account
-        val last = Transcripts.lastModel(account, projectDir, resumeId) ?: return account
+        val last = Transcripts.lastModel(ownFiles(account), projectDir, resumeId) ?: return account
         val resumed = account.copy(
             model = last.model.takeIf { it != DEFAULT_CHOICE },
             reasoning = last.reasoning ?: account.reasoning,
@@ -1359,7 +1394,7 @@ class AgentSession(
         val sendingAt = System.currentTimeMillis()
         kotlin.concurrent.thread(isDaemon = true, name = "agent-message-control") {
             val sent = runCatching {
-                CodexControl.send(current.account, conversation, text, UUID.nameUUIDFromBytes(messageId.toByteArray()).toString(), authorized, retrySince,
+                CodexControl.send(ownFiles(current.account), conversation, text, UUID.nameUUIDFromBytes(messageId.toByteArray()).toString(), authorized, retrySince,
                     current.command.env[CodexLaunch.SOCKET_ENV], stillCurrent = { run === current && !ended && current.endReason == null })
             }
             SwingUtilities.invokeLater {
@@ -1385,7 +1420,7 @@ class AgentSession(
                     }
                 } else {
                     current.controlDeliveryError = generateSequence(sent.exceptionOrNull()) { it.cause }.lastOrNull()?.message
-                    Log.warn("agent message to $shortId failed on Codex's control socket: ${sent.exceptionOrNull()}")
+                    Log.warn("agent message to $shortId failed on Codex's control socket: ${forLog(sent.exceptionOrNull().toString())}")
                 }
                 entered(sent.isSuccess)
             }
@@ -1405,7 +1440,7 @@ class AgentSession(
         Log.warn("$shortId observed model ${unexpected.observed.model}; restoring authorized model ${unexpected.expected.model}")
         kotlin.concurrent.thread(isDaemon = true, name = "agent-model-restore") {
             val restored = runCatching {
-                CodexControl.restore(current.account, conversation, unexpected.expected, current.command.env[CodexLaunch.SOCKET_ENV],
+                CodexControl.restore(ownFiles(current.account), conversation, unexpected.expected, current.command.env[CodexLaunch.SOCKET_ENV],
                     expectedModel = unexpected.observed.model,
                     stillAuthorized = { authorization.choice == unexpected.expected && current.session.modelSelectionAt <= event.at })
             }
@@ -1416,6 +1451,9 @@ class AgentSession(
             }
         }
     }
+
+    /** [account] with the folder its CLI keeps its files in for this session. */
+    private fun ownFiles(account: Account): Account = privateRun?.account(account) ?: account
 
     private fun start(
         requested: Account,
@@ -1428,8 +1466,8 @@ class AgentSession(
         val carried = adoption?.first
         // A resume reads the CLI's own transcript and nothing of nop's. When the home has lost it the
         // backup may still have it, and it is put back before the CLI looks.
-        val conversationMissing = carried == null && resumeId != null && Transcripts.missing(requested, projectDir, resumeId) &&
-            !Backup.restore(requested, projectDir, resumeId)
+        val conversationMissing = carried == null && resumeId != null && Transcripts.missing(ownFiles(requested), projectDir, resumeId) &&
+            (isPrivate || !Backup.restore(requested, projectDir, resumeId))
         if (conversationMissing) Log.info("${requested.name} has no transcript for conversation $resumeId")
         val account = if (carried?.authorizedModel != null) {
             requested.copy(model = carried.authorizedModel, reasoning = carried.authorizedReasoning)
@@ -1441,9 +1479,17 @@ class AgentSession(
         } else {
             requested
         }
+        // Where this run's CLI keeps its files. The account itself stays as configured: its usage and
+        // its settings are the real one's, whichever folder a run of it writes in.
+        val own = ownFiles(account)
         val command = if (carried != null) {
             // Already running: the argv is what it was started with, and its environment is its own.
             AgentCommand(carried.argv, carried.codexControlSocket?.let { mapOf(CodexLaunch.SOCKET_ENV to it) }.orEmpty(), carried.nativeSessionId, carried.isResume)
+        } else if (privateRun != null) {
+            Spawn.command(own, projectDir, seed, resumeId, isPrivate = true).also {
+                VendorConfig.carryAnswers(from = account, to = own, projectDir.toPath().toAbsolutePath())
+                VendorConfig.prepareForInteractive(own, isPrivate = true)
+            }.let { if (account.provider == Provider.OpenAI) CodexLaunch.wrap(it, privateRun.dir, privateRun.dir) else it }
         } else {
             // The MCP servers the user's own CLI would have, which the account's isolated home hides.
             val mcp = McpServers.prepare(account, projectDir)
@@ -1473,17 +1519,23 @@ class AgentSession(
             // Marked as nop's, so a nop the agent starts can tell it would be reaching into this one,
             // given what `nop-msg` needs to message the other tabs, and told where its project's
             // memory is, which `agy`'s instructions can only name this way.
-            env = command.env + (SingleInstance.INSIDE_AGENT_ENV to sessionId) + AgentSocket.runEnv(agentTicket) +
-                (SharedMemory.PROJECT_ENV to SharedMemory.projectFile(projectDir.toPath()).toString()),
+            env = command.env + (SingleInstance.INSIDE_AGENT_ENV to sessionId) + if (isPrivate) emptyMap() else {
+                AgentSocket.runEnv(agentTicket) +
+                    (SharedMemory.PROJECT_ENV to SharedMemory.projectFile(projectDir.toPath()).toString())
+            },
             dir = projectDir,
             title = account.name,
             adopted = adoption?.second,
             nopPrompts = NOP_PROMPTS,
             clearsStartUpdates = account.provider == Provider.Antigravity,
             screenClearsStartUpdates = account.provider == Provider.OpenAI,
-            prepareCommand = if (account.provider == Provider.Local && carried == null) {
-                { LocalModel.prepare(account, command) }
+            prepareCommand = if (carried == null && (account.provider == Provider.Local || privateRun != null)) {
+                {
+                    val ready = if (account.provider == Provider.Local) LocalModel.prepare(account, command) else command
+                    privateRun?.wrap(ready, account, projectDir) ?: ready
+                }
             } else null,
+            imageDir = privateRun?.images,
             // Three jobs, one copy of the output, and none of them touches what is drawn. The
             // quota watcher is how nop learns the CLI has hit a wall — it announces that in its own
             // UI and nowhere else — and the screen tail is the fallback a handoff is built from
@@ -1554,7 +1606,7 @@ class AgentSession(
 
         val context = RunContext(
             projectDir = projectDir.toPath(),
-            home = account.homePath,
+            home = own.homePath,
             nativeSessionId = command.nativeSessionId,
             startedAt = startedAt,
             // Everything nop is following *except* this run. It is what stops the tailer adopting
@@ -1571,7 +1623,7 @@ class AgentSession(
             knownNativeSessionId = { newRun.nativeSessionId },
             resolveNativeSessionId = command.env[CodexLaunch.SOCKET_ENV]?.let { socket ->
                 {
-                    val id = if (terminal.running) runCatching { CodexControl.conversation(account, socket, newRun.nativeSessionId) }.getOrNull() else null
+                    val id = if (terminal.running) runCatching { CodexControl.conversation(own, socket, newRun.nativeSessionId) }.getOrNull() else null
                     SwingUtilities.invokeLater {
                         if (run === newRun && !ended) {
                             newRun.controlReady = id != null
@@ -1584,9 +1636,9 @@ class AgentSession(
             },
         )
         val tailer = when (account.provider) {
-            Provider.Anthropic, Provider.Local -> ClaudeTailer(account.homePath)
-            Provider.OpenAI -> CodexTailer(account.homePath) { terminal.recordCodexMessage(it) }
-            Provider.Antigravity -> AntigravityTailer(account.homePath)
+            Provider.Anthropic, Provider.Local -> ClaudeTailer(own.homePath)
+            Provider.OpenAI -> CodexTailer(own.homePath) { terminal.recordCodexMessage(it) }
+            Provider.Antigravity -> AntigravityTailer(own.homePath)
         }
         newRun.follower = TranscriptFollower(
             tailer = tailer,

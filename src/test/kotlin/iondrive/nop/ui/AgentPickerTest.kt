@@ -14,10 +14,12 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.Density
 import iondrive.nop.agent.Account
+import iondrive.nop.agent.PrivateRun
 import iondrive.nop.agent.Provider
 import java.awt.EventQueue
 import java.nio.file.Path
 import java.nio.file.Files
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.io.TempDir
@@ -56,6 +58,7 @@ class AgentPickerTest {
     private class Picker(
         initialAccounts: List<Account>,
         handover: Boolean = false,
+        privateOnly: Boolean = false,
         persist: Boolean = true,
         width: Int = 700,
     ) : AutoCloseable {
@@ -63,6 +66,7 @@ class AgentPickerTest {
         val removed = mutableListOf<String>()
         val updated = mutableListOf<Account>()
         val launched = mutableListOf<Account>()
+        val launchedPrivate = mutableListOf<String>()
         private var time = 0L
         // Every call into the scene is made on the AWT thread: see HandoverPromptEditorTest.
         private val scene = onEdt {
@@ -77,7 +81,8 @@ class AgentPickerTest {
                             accounts = accounts,
                             readings = emptyMap(),
                             modelsFor = { listOf("code-model") },
-                            onHandOver = { launched += it },
+                            privateOnly = privateOnly,
+                            onHandOver = ::launch,
                             onUpdateAccount = update,
                         )
                     } else AgentPicker(
@@ -88,12 +93,17 @@ class AgentPickerTest {
                         modelsFor = { listOf("code-model") },
                         onUpdateAccount = update,
                         onRemoveAccount = { removed += it.name },
-                        onLaunch = { launched += it },
+                        onLaunch = ::launch,
                         onReopen = {},
                         onSettings = {},
                     )
                 }
             }
+        }
+
+        private fun launch(account: Account, isPrivate: Boolean) {
+            launched += account
+            if (isPrivate) launchedPrivate += account.name
         }
 
         fun settle() = repeat(10) {
@@ -150,6 +160,38 @@ class AgentPickerTest {
         Picker(accounts).use { picker ->
             picker.settle()
             assertEquals(2, picker.nodes("Remove").size)
+        }
+    }
+
+    @Test
+    fun `any account can start or take over as a private session, only when ticked`() {
+        assumeTrue(PrivateRun.unavailable() == null)
+        for (handover in listOf(false, true)) for (provider in Provider.entries) {
+            val account = Account("account-alpha", provider, "/home/dev/.accounts/account-alpha")
+            Picker(listOf(account), handover).use { picker ->
+                val start = if (handover) "Hand over" else "Start"
+                picker.settle()
+                picker.click(picker.nodes(start).single())
+                assertTrue(picker.launchedPrivate.isEmpty(), "$provider was private without being asked")
+                picker.click(picker.nodes("Private").single())
+                // With no server answering, work cannot be handed to a local model at all.
+                if (handover && provider == Provider.Local) return@use
+                picker.settle()
+                picker.click(picker.nodes(start).single())
+                assertEquals(listOf("account-alpha"), picker.launchedPrivate, "$provider, handover $handover")
+            }
+        }
+    }
+
+    @Test
+    fun `a private session is only handed over as a private one`() {
+        assumeTrue(PrivateRun.unavailable() == null)
+        Picker(accounts.take(1), handover = true, privateOnly = true).use { picker ->
+            picker.settle()
+            picker.click(picker.nodes("Private").single())
+            picker.settle()
+            picker.click(picker.nodes("Hand over").single())
+            assertEquals(listOf("claude-alpha"), picker.launchedPrivate)
         }
     }
 

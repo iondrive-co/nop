@@ -1,6 +1,7 @@
 package iondrive.nop.ui
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -41,14 +42,17 @@ import iondrive.nop.agent.Account
 import iondrive.nop.agent.CliTools
 import iondrive.nop.agent.DEFAULT_CHOICE
 import iondrive.nop.agent.HandoverDraft
+import iondrive.nop.agent.PrivateRun
 import iondrive.nop.agent.Provider
 import iondrive.nop.agent.UsageReading
 import kotlinx.coroutines.flow.drop
 import org.jetbrains.jewel.foundation.theme.JewelTheme
+import org.jetbrains.jewel.ui.component.CheckboxRow
 import org.jetbrains.jewel.ui.component.DefaultButton
 import org.jetbrains.jewel.ui.component.OutlinedButton
 import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.component.TextArea
+import org.jetbrains.jewel.ui.component.Tooltip
 import org.jetbrains.jewel.ui.theme.defaultTabStyle
 
 /**
@@ -109,7 +113,9 @@ fun HandoverProviderList(
     readings: Map<String, UsageReading>,
     modelsFor: (Account) -> List<String>,
     actionLabel: String = "Hand over",
-    onHandOver: (Account) -> Unit,
+    /** Set for a private session, which can only be handed over to another. */
+    privateOnly: Boolean = false,
+    onHandOver: (Account, isPrivate: Boolean) -> Unit,
     onUpdateAccount: ((Account) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -127,6 +133,7 @@ fun HandoverProviderList(
                 // An account refresh can change the defaults while the user is choosing a handover.
                 var modelOverride by remember { mutableStateOf<String?>(null) }
                 var reasoningOverride by remember { mutableStateOf<String?>(null) }
+                var isPrivate by remember { mutableStateOf(privateOnly) }
                 fun target() = account.copy(
                     model = (modelOverride ?: account.model)?.takeUnless { it == DEFAULT_CHOICE },
                     reasoning = (reasoningOverride ?: account.reasoning)?.takeUnless { it == DEFAULT_CHOICE },
@@ -155,7 +162,10 @@ fun HandoverProviderList(
                         openDropdown = if (openDropdown == next) null else next
                     },
                     actionLabel = actionLabel,
-                    onAction = { onHandOver(target()) },
+                    onAction = { onHandOver(target(), isPrivate) },
+                    isPrivate = isPrivate,
+                    onPrivateChange = { chosen: Boolean -> isPrivate = chosen }.takeUnless { privateOnly },
+                    privateHint = "Nothing saved from here on. Can read files, not change them.",
                     canAct = account.provider != Provider.Local || readings[account.name]?.asOf != null,
                 )
             }
@@ -192,6 +202,10 @@ fun HandoverProviderCard(
     /** Drawn at the end of the name's row, after the usage. */
     headerAction: (@Composable () -> Unit)? = null,
     canAct: Boolean = true,
+    isPrivate: Boolean = false,
+    /** Null when the choice is already made. */
+    onPrivateChange: ((Boolean) -> Unit)? = null,
+    privateHint: String = "Nothing saved on this computer. Can read files, not change them.",
 ) {
     val border = if (JewelTheme.isDark) Color(0xFF393B40) else Color(0xFFD3D5DB)
     val cardBackground = if (JewelTheme.isDark) Color(0xFF26282B) else Color(0xFFF7F8FA)
@@ -287,6 +301,7 @@ fun HandoverProviderCard(
                     }
                 }
             }
+            PrivateChoice(isPrivate, onPrivateChange, enabled = isCliInstalled, privateHint, Modifier.align(Alignment.CenterVertically))
             OutlinedButton(
                 onClick = onAction,
                 enabled = isCliInstalled && canAct,
@@ -357,6 +372,32 @@ fun HandoverProviderCard(
     }
 }
 
+/** Whether the session about to start is a private one. See [PrivateRun]. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun PrivateChoice(isPrivate: Boolean, onChange: ((Boolean) -> Unit)?, enabled: Boolean, hint: String, modifier: Modifier = Modifier) {
+    val unavailable = remember { PrivateRun.unavailable() }
+    Tooltip(
+        tooltip = {
+            Text(
+                when {
+                    unavailable != null -> unavailable
+                    onChange == null -> "A private session can only be handed over to another private one."
+                    else -> hint
+                },
+            )
+        },
+        modifier = modifier,
+    ) {
+        CheckboxRow(
+            text = "Private",
+            checked = isPrivate,
+            onCheckedChange = { onChange?.invoke(it) },
+            enabled = enabled && onChange != null && unavailable == null,
+        )
+    }
+}
+
 /**
  * The prompt a chosen handover will start the incoming CLI with, open for editing before it goes.
  *
@@ -387,6 +428,7 @@ fun HandoverPromptEditor(
     val details = listOfNotNull(
         target.provider.label,
         if (target.provider == Provider.Local) null else target.model ?: DEFAULT_CHOICE,
+        "private".takeIf { draft.isPrivate },
     ).joinToString(" · ")
     Column(
         modifier = modifier.fillMaxWidth(),

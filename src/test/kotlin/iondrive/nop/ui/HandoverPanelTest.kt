@@ -183,7 +183,7 @@ class HandoverPanelTest {
                             accounts = accounts,
                             readings = emptyMap(),
                             modelsFor = { listOf("model-cedar", "model-juniper") },
-                            onHandOver = { selected = it },
+                            onHandOver = { target, _ -> selected = target },
                         )
                     }
                 }

@@ -43,7 +43,7 @@ internal object ScreenSnip {
 
     private val isSnapping = AtomicBoolean(false)
 
-    fun start(owner: Window? = null, onSelected: (Path) -> Unit) {
+    fun start(owner: Window? = null, imageDir: Path? = null, onSelected: (Path) -> Unit) {
         if (!isSnapping.compareAndSet(false, true)) return
 
         thread(name = "screen-snip-capture") {
@@ -83,7 +83,7 @@ internal object ScreenSnip {
                 }
 
                 SwingUtilities.invokeLater {
-                    showOverlay(owner, capture.overlayBounds, capture.bounds, capture.image, onSelected)
+                    showOverlay(owner, capture.overlayBounds, capture.bounds, capture.image, imageDir, onSelected)
                 }
             } catch (e: Throwable) {
                 Log.warn("screen snip capture failed: $e")
@@ -97,6 +97,7 @@ internal object ScreenSnip {
         overlayBounds: List<Rectangle>,
         totalBounds: Rectangle,
         fullDesktop: BufferedImage,
+        imageDir: Path?,
         onSelected: (Path) -> Unit,
     ) {
         val dialogs = mutableListOf<JDialog>()
@@ -152,7 +153,7 @@ internal object ScreenSnip {
                         if (cropW > 0 && cropH > 0) {
                             val cropped = fullDesktop.getSubimage(cropX, cropY, cropW, cropH)
                             thread(name = "save-snip-image") {
-                                saveImageToTemp(cropped)?.let { path ->
+                                saveImageToTemp(cropped, imageDir)?.let { path ->
                                     SwingUtilities.invokeLater {
                                         onSelected(path)
                                     }

@@ -2229,7 +2229,7 @@ fun App(
                                                             scope.launch { withContext(Dispatchers.IO) { Accounts.save(next) } }
                                                         }
                                                     },
-                                                    onLaunch = launch@{ account ->
+                                                    onLaunch = launch@{ account, isPrivate ->
                                                         // Until the remote has said which machine holds
                                                         // the project, the tabs here are not settled.
                                                         if (!agentReady) {
@@ -2238,12 +2238,15 @@ fun App(
                                                         }
                                                         // HEAD now is what the Diff tab's "session" base means
                                                         // for this tab from here on — see AgentSession.
-                                                        agentSessions.open(
-                                                            rootPath.toFile(),
-                                                            account,
-                                                            baselineSha = repo?.headSha(),
-                                                        )
-                                                        showSession(ToolTab.Agent)
+                                                        runCatching {
+                                                            agentSessions.open(
+                                                                rootPath.toFile(),
+                                                                account,
+                                                                baselineSha = repo?.headSha(),
+                                                                isPrivate = isPrivate,
+                                                            )
+                                                        }.onSuccess { showSession(ToolTab.Agent) }
+                                                            .onFailure { Log.error("could not start a session on ${account.name}", it) }
                                                     },
                                                     onReopen = reopen@{ past ->
                                                         if (!agentReady) {
