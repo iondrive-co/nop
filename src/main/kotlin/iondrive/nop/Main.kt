@@ -41,6 +41,7 @@ import androidx.compose.ui.window.rememberWindowState
 import iondrive.nop.agent.Accounts
 import iondrive.nop.agent.AddressGuard
 import iondrive.nop.agent.Activity
+import iondrive.nop.agent.AgentConfig
 import iondrive.nop.agent.AgentSessionStore
 import iondrive.nop.agent.ProjectSyncStore
 import kotlin.time.Duration.Companion.seconds
@@ -1081,6 +1082,7 @@ private fun ApplicationScope.WorkspaceWindow(
                 )
                 val usageStripHeight = remember { mutableStateOf(0.dp) }
                 val toolRegionWidth = remember { mutableStateOf(0.dp) }
+                val agentConfig = remember { mutableStateOf<AgentConfig?>(null) }
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     if (activeTab != null && activeProject != null) {
                         // Recreate each tab's workers and project resources when it becomes active.
@@ -1100,6 +1102,7 @@ private fun ApplicationScope.WorkspaceWindow(
                                 projectTreeState = treeState,
                                 usageStripHeightState = usageStripHeight,
                                 toolRegionWidthState = toolRegionWidth,
+                                agentConfigState = agentConfig,
                                 repoWatcher = repoWatcher,
                                 onDirtyChange = { dirty -> onProjectDirty(activeProject, dirty) },
                                 recentProjects = recentProjects,

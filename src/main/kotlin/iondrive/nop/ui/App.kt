@@ -193,6 +193,7 @@ fun App(
     projectTreeState: ProjectTreeState = remember(projectPath) { ProjectTreeState() },
     usageStripHeightState: MutableState<Dp> = remember { mutableStateOf(0.dp) },
     toolRegionWidthState: MutableState<Dp> = remember { mutableStateOf(0.dp) },
+    agentConfigState: MutableState<AgentConfig?> = remember { mutableStateOf(null) },
 ) {
     val repo: GitRepo? = remember(projectPath) { GitRepo.discover(projectPath) }
     DisposableEffect(repo) { onDispose { repo?.close() } }
@@ -1039,8 +1040,11 @@ fun App(
     // This project's earlier agent sessions, for the picker.
     var pastAgentSessions by remember(projectPath) { mutableStateOf(emptyList<PastSession>()) }
     // The configured accounts. Window-level state rather than per-project: the accounts are global,
-    // and reloading here is what makes a change in the settings dialog show up in the picker.
-    var agentConfig by remember { mutableStateOf<AgentConfig?>(null) }
+    // and reloading here is what makes a change in the settings dialog show up in the picker. Held
+    // by the window so a project switch does not start from none: with no accounts the usage strip
+    // reports no height, every terminal grows by its height until they load again, and a CLI told
+    // the size twice reprints its whole conversation twice, losing the reader's place.
+    var agentConfig by agentConfigState
     LaunchedEffect(Unit) {
         if (agentConfig == null) agentConfig = withContext(Dispatchers.IO) { Accounts.load() }
     }

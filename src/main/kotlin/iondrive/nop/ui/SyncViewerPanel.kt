@@ -141,7 +141,7 @@ internal fun SyncLocalBar(sync: ProjectSync, onShowHeld: () -> Unit) {
 internal fun SyncStartingPanel(sync: ProjectSync) {
     Box(Modifier.fillMaxSize().background(JewelTheme.globalColors.panelBackground).padding(16.dp)) {
         Text(
-            sync.view.error?.let { "Could not reach ${sync.target}: $it" }
+            sync.view.error?.let { syncProblem(sync.target, it) + "." }
                 ?: "Checking with ${sync.target} whether another machine holds this project's agents…",
             color = AgentMuted,
         )
@@ -160,7 +160,7 @@ internal fun SyncStatusLine(sync: ProjectSync, starting: Boolean) {
         starting -> "Checking with ${sync.target} whether another machine holds this project's agents…"
         view.pending -> "Running this project's agents here, but ${sync.target} has not been told yet" +
             (view.error?.let { " ($it)" } ?: "") + ", so another machine may be running them too."
-        view.error != null -> "Could not reach ${sync.target}: ${view.error}. The tabs here are sent when it answers."
+        view.error != null -> syncProblem(sync.target, view.error) + ". The tabs here are sent when it answers."
         else -> null
     }
     if (text != null) {
@@ -221,7 +221,7 @@ private fun SyncBanner(sync: ProjectSync, view: SyncView, localTabs: Int, onShow
             )
             Link(if (localTabs == 0) "Open a tab here" else "This machine's tabs ($localTabs)", onClick = onShowLocal)
         }
-        view.error?.let { Text("Could not reach ${sync.target}: $it", color = ChangeColors.CONFLICT) }
+        view.error?.let { Text(syncProblem(sync.target, it) + ".", color = ChangeColors.CONFLICT) }
     }
 }
 
@@ -422,3 +422,16 @@ private fun ago(seconds: Long): String = when {
 
 /** Three check-ins missed. */
 private const val STALE_SECONDS = 90L
+
+/**
+ * A sync error as a sentence. Most already say what failed ("could not reach <host>: …"); only
+ * those that do not are put in terms of [target], so the banner never says "could not reach" twice.
+ */
+internal fun syncProblem(target: String, error: String): String {
+    val said = error.trim().removeSuffix(".")
+    return when {
+        said.startsWith(target) -> said
+        said.startsWith("could not", ignoreCase = true) || target in said -> said.replaceFirstChar { it.uppercaseChar() }
+        else -> "Could not sync with $target: $said"
+    }
+}

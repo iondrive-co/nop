@@ -24,7 +24,14 @@ import kotlin.system.exitProcess
  */
 object CefShutdownSmoke {
     private const val PASSED = "CEF_SHUTDOWN_PASSED"
-    private const val CASE_TIMEOUT_SECONDS = 120L
+    /** Room for a browser start and a page load at their limits, then the quit or restart. */
+    private const val CASE_TIMEOUT_SECONDS = 180L
+    /**
+     * A blank page loads in well under a second, but a starved machine can take tens of seconds to
+     * start Chromium's renderer for it: one release check on a box at load 95, pinned to 4 CPUs,
+     * gave up at 30 while every other case in that run loaded the same page in time.
+     */
+    private const val PAGE_LOAD_SECONDS = 60L
     /** A visit answers in milliseconds; this is for a loaded CI runner. */
     private const val COOKIE_WAIT_SECONDS = 30L
     private const val LOG_LINES_SHOWN = 60
@@ -265,9 +272,11 @@ object CefShutdownSmoke {
 
     private fun awaitLoaded(project: Path) {
         val session = SlackBrowsers.of(project)
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(PAGE_LOAD_SECONDS)
         while (session.state.value.loading) {
-            check(System.nanoTime() < deadline) { "the page did not load" }
+            val state = session.state.value
+            check(state.error == null) { "the page did not load: ${state.error}" }
+            check(System.nanoTime() < deadline) { "the page did not load in $PAGE_LOAD_SECONDS s (preparing: ${state.preparing})" }
             Thread.sleep(50)
         }
     }
