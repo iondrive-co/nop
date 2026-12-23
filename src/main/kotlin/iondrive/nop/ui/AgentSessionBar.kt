@@ -28,12 +28,14 @@ import iondrive.nop.ShortPath
 import iondrive.nop.agent.Account
 import iondrive.nop.agent.AgentSession
 import iondrive.nop.agent.HandoverDraft
+import iondrive.nop.agent.LocalModel
 import iondrive.nop.agent.UsageReading
 import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
 import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.ui.component.OutlinedButton
 import org.jetbrains.jewel.ui.component.CheckboxRow
+import org.jetbrains.jewel.ui.component.Link
 import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.component.Tooltip
 
@@ -222,6 +224,20 @@ fun AgentSessionBar(
             }
         }
 
+        session.refusedReasoning?.let { refused ->
+            RefusedReasoningNotice(
+                accountName = session.account.name,
+                refused = refused,
+                onUse = { level ->
+                    // The configured account, not the run's copy of it: other settings may have changed since.
+                    accounts.firstOrNull { it.name == session.account.name }
+                        ?.let { onUpdateAccount?.invoke(it.copy(reasoning = level)) }
+                    session.reopenWithReasoning(level)
+                },
+                onDismiss = { session.dismissRefusedReasoning() },
+            )
+        }
+
         // A tab sitting at its wall on purpose looks exactly like one that died there; this says
         // which, and when it will be told to carry on.
         session.resumeWait?.let { wait ->
@@ -282,6 +298,33 @@ fun AgentSessionBar(
             }
             Box(modifier = Modifier.padding(bottom = 2.dp))
         }
+    }
+}
+
+/**
+ * Says which reasoning levels a local account's server takes, after it refused a turn over one it
+ * does not, and offers to save one of them to the account and reopen the conversation with it.
+ */
+@Composable
+internal fun RefusedReasoningNotice(
+    accountName: String,
+    refused: LocalModel.RefusedReasoning,
+    onUse: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            "$accountName's server does not accept reasoning level ${refused.level}. It accepts " +
+                "${refused.supported.joinToString(", ")}; set the account's reasoning to one of these, then send your message again.",
+            color = ChangeColors.MODIFIED,
+            modifier = Modifier.weight(1f),
+        )
+        refused.choices.forEach { level -> Link("Use $level", onClick = { onUse(level) }) }
+        Text("Dismiss", color = AgentMuted, modifier = Modifier.clickable(onClick = onDismiss))
     }
 }
 

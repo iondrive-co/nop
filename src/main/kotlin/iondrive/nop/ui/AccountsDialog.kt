@@ -348,12 +348,7 @@ private fun AccountEditor(
                 selected = account.model ?: DEFAULT_CHOICE,
                 onSelect = { onChange(account.copy(model = it.takeIf { v -> v != DEFAULT_CHOICE })) },
             )
-            ChoicePicker(
-                label = "Thinking",
-                options = listOf(DEFAULT_CHOICE) + account.provider.reasoningLevels,
-                selected = account.reasoning ?: DEFAULT_CHOICE,
-                onSelect = { onChange(account.copy(reasoning = it.takeIf { v -> v != DEFAULT_CHOICE })) },
-            )
+            ReasoningPicker(account, onChange)
         }
         // A row of its own rather than a third control beside the two above: those two say what this
         // account runs as, and this says what happens when it stops being able to. The account
@@ -395,6 +390,14 @@ private fun AccountEditor(
 }
 
 @Composable
+private fun ReasoningPicker(account: Account, onChange: (Account) -> Unit) = ChoicePicker(
+    label = "Thinking",
+    options = listOf(DEFAULT_CHOICE) + account.provider.reasoningLevels,
+    selected = account.reasoning ?: DEFAULT_CHOICE,
+    onSelect = { onChange(account.copy(reasoning = it.takeIf { v -> v != DEFAULT_CHOICE })) },
+)
+
+@Composable
 private fun LocalAccountEditor(
     account: Account,
     reading: UsageReading?,
@@ -423,6 +426,7 @@ private fun LocalAccountEditor(
         }
         error?.let { Text(it, color = ChangeColors.REMOVED) }
     }
+    ReasoningPicker(account, onChange)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(localModelStatus(reading), color = if (reading?.unavailable == null) AgentMuted else ChangeColors.REMOVED,
             modifier = Modifier.weight(1f))

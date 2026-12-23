@@ -48,6 +48,34 @@ class LocalModelTest {
         }
     }
 
+    @Test
+    fun `the reasoning flag is not overridden, and by default no level is sent at all`() {
+        withModels("""{"data":[{"id":"local-orchid"}]}""") { endpoint ->
+            fun launch(reasoning: String?) = Account("local", Provider.Local, dir.toString(), reasoning = reasoning, endpoint = endpoint)
+                .let { LocalModel.prepare(it, Spawn.command(it, dir.toFile())) }
+
+            // The CLI takes this variable over --effort. Blank leaves the flag in charge; "unset" sends no level.
+            assertEquals("", launch("low").env["CLAUDE_CODE_EFFORT_LEVEL"])
+            assertEquals("unset", launch(null).env["CLAUDE_CODE_EFFORT_LEVEL"])
+        }
+    }
+
+    @Test
+    fun `a refused reasoning level names the ones the server accepts`() {
+        val said = """reasoning_effort "xhigh" is not supported by the chat template, supported levels: low, medium, deep"""
+        fun reply(text: String, model: String) =
+            AgentEvent.AssistantMessage(listOf(Block.Text(text)), model = model, at = 1L)
+
+        for (text in listOf("API Error: 400 $said", """API Error: 400 {"message":"${said.replace("\"", "\\\"")}"}""")) {
+            val refused = assertNotNull(LocalModel.refusedReasoning(reply(text, "<synthetic>")), text)
+            assertEquals("xhigh", refused.level)
+            assertEquals(listOf("low", "medium", "deep"), refused.supported)
+            assertEquals(listOf("low", "medium"), refused.choices, "only levels an account can be set to are offered")
+        }
+        assertNull(LocalModel.refusedReasoning(reply(said, "local-orchid")), "a model quoting the error is not the error")
+        assertNull(LocalModel.refusedReasoning(reply("API Error: 400 context too long", "<synthetic>")))
+    }
+
     private fun withModels(body: String, test: (String) -> Unit) {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/v1/models") { request ->

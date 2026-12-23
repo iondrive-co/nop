@@ -47,13 +47,16 @@ enum class Provider(
      * Antigravity's is the one that is not independent of the model: its model ids name an effort
      * themselves, so this only reaches the CLI for an account left on the default model. See
      * [Spawn], which is where the two are reconciled.
+     *
+     * A local server takes only the levels its model's chat template knows, and says which those are
+     * only by refusing another: see [LocalModel.refusedReasoning].
      */
     val reasoningLevels: List<String>
         get() = when (this) {
             Anthropic -> listOf("low", "medium", "high", "xHigh", "Max", "Ultracode")
             OpenAI -> listOf("minimal", "low", "medium", "high", "xhigh")
             Antigravity -> listOf("low", "medium", "high")
-            Local -> emptyList()
+            Local -> listOf("low", "medium", "high", "xhigh", "max")
         }
 
     /**

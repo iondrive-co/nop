@@ -54,9 +54,9 @@ object Spawn {
         val argv = mutableListOf(CliTools.resolve(Provider.Anthropic), "--permission-mode", "bypassPermissions")
         if (account.provider == Provider.Anthropic) {
             account.model?.takeIf { it != DEFAULT_CHOICE }?.let { argv += listOf("--model", it) }
-            Provider.Anthropic.reasoningLevels.firstOrNull { it.equals(account.reasoning, ignoreCase = true) }
-                ?.let { argv += listOf("--effort", it.lowercase()) }
         }
+        account.provider.reasoningLevels.firstOrNull { it.equals(account.reasoning, ignoreCase = true) }
+            ?.let { argv += listOf("--effort", it.lowercase()) }
 
         // A fresh run gets an id nop chooses, because knowing it before the CLI starts is what lets
         // the tailer name the transcript file it is about to watch — the alternative is guessing

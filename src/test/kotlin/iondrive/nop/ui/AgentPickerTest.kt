@@ -270,6 +270,20 @@ class AgentPickerTest {
     }
 
     @Test
+    fun `a local account offers its reasoning and no model`() {
+        Picker(listOf(Account("local-alpha", Provider.Local, "/home/dev/.accounts/local-alpha"))).use { picker ->
+            picker.settle()
+            assertTrue(picker.nodes("Model:").isEmpty())
+            picker.click(picker.nodes("default").single())
+            assertTrue(!picker.shows("Ultracode"))
+            picker.click(picker.nodes("low").single())
+            assertEquals("low", picker.updated.single().reasoning)
+            picker.click(picker.nodes("Start").single())
+            assertEquals("low", picker.launched.single().reasoning)
+        }
+    }
+
+    @Test
     fun `handover keeps both choices without saving settings`() {
         Picker(listOf(accounts.first()), handover = true, persist = false).use { picker ->
             picker.settle()

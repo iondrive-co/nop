@@ -131,6 +131,20 @@ class SpawnTest {
     }
 
     @Test
+    fun `a local account passes the reasoning it is set to and nothing by default`() {
+        fun argv(reasoning: String?) = Spawn.command(
+            Account("local", Provider.Local, "/home/dev/.local/share/nop/agent/homes/local", reasoning = reasoning),
+            projectDir,
+        ).argv
+
+        for (level in listOf("low", "medium", "high", "xhigh", "max")) {
+            assertTrue(level in Provider.Local.reasoningLevels)
+            assertEquals(level, argv(level).after("--effort"))
+        }
+        for (unset in listOf(null, DEFAULT_CHOICE)) assertFalse("--effort" in argv(unset))
+    }
+
+    @Test
     fun `a handover to Opus 5 point 5 requests xhigh effort on its first turn`() {
         val seed = "Continue the handed-over task."
         for (reasoning in listOf("xHigh", "xhigh")) {

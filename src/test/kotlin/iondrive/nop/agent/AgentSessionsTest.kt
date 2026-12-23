@@ -923,6 +923,33 @@ class AgentSessionsTest {
         assertEquals("claude-opus-9-1", session.account.model, "a reopen resumes in the same model")
     }
 
+    @Test
+    fun `a local server's refused reasoning level is shown until the run is replaced at one it takes`(@TempDir tmp: Path) {
+        val work = Files.createDirectories(tmp.resolve("work"))
+        val local = Account("local", Provider.Local, tmp.resolve("home").toString(), reasoning = "xhigh")
+        val session = sessions().open(work.toFile(), local)
+        val native = session.run.nativeSessionId
+        val transcript = tmp.resolve("home/projects")
+            .resolve(iondrive.nop.agent.transcript.ClaudeTailer.slug(work)).resolve("$native.jsonl")
+        Files.createDirectories(transcript.parent)
+        Files.writeString(
+            transcript,
+            """{"type":"assistant","isApiErrorMessage":true,"timestamp":"${Instant.now().plusMillis(5)}","message":{"model":"<synthetic>",""" +
+                """"content":[{"type":"text","text":"API Error: 400 reasoning_effort \"xhigh\" is not supported by the """ +
+                """chat template, supported levels: low, medium"}]}}""" + "\n",
+        )
+
+        val deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos()
+        while (session.refusedReasoning == null && System.nanoTime() < deadline) Thread.sleep(20)
+        assertEquals(listOf("low", "medium"), session.refusedReasoning?.supported)
+
+        session.reopenWithReasoning("low")
+        assertNull(session.refusedReasoning)
+        val argv = session.run.command.argv
+        assertEquals("low", argv[argv.indexOf("--effort") + 1])
+        assertEquals(native, argv[argv.indexOf("--resume") + 1])
+    }
+
     /**
      * The 19:48 wall. A session nop has handed over reads a handoff quoting the wall that ended the
      * last run, so the phrase is in its conversation from its first turn — and its own wall, when it

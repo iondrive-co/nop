@@ -274,7 +274,8 @@ fun HandoverProviderCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            if (!local) AgentChoice.entries.forEach { choice ->
+            // A local server runs the one model it has loaded, so only the reasoning is a choice.
+            AgentChoice.entries.filter { !local || it == AgentChoice.Reasoning }.forEach { choice ->
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -314,7 +315,7 @@ fun HandoverProviderCard(
             Text("This model includes its reasoning level.", color = AgentMuted)
         }
 
-        if (!local && openDropdown != null && (openDropdown != AgentChoice.Reasoning || !reasoningInModel)) {
+        if (openDropdown != null && (openDropdown != AgentChoice.Reasoning || !reasoningInModel)) {
             val options = if (openDropdown == AgentChoice.Model) {
                 models
             } else {

@@ -672,6 +672,28 @@ class AgentSession(
     }
 
     /**
+     * The reasoning level a local account's server turned down on the last turn, until a turn gets
+     * through, the user dismisses it or the run is replaced.
+     */
+    internal var refusedReasoning: LocalModel.RefusedReasoning? by mutableStateOf(null)
+        private set
+
+    fun dismissRefusedReasoning() {
+        refusedReasoning = null
+    }
+
+    /** Takes [reply] as the latest word on whether the server accepts this run's reasoning level. */
+    internal fun noteReasoning(reply: AgentEvent.AssistantMessage) {
+        refusedReasoning = LocalModel.refusedReasoning(reply)
+    }
+
+    /** Restarts the CLI in the same conversation at reasoning [level]. */
+    fun reopenWithReasoning(level: String) {
+        if (handoverPending) return
+        switchTo(account = account.copy(reasoning = level), resumeId = run.nativeSessionId, reason = EndReason.Switched)
+    }
+
+    /**
      * The wall this session is waiting out before it tells the CLI to resume, or null when it is not
      * waiting. See [Account.resumeAfterReset] and [resumeIfDue].
      */
@@ -810,6 +832,7 @@ class AgentSession(
         handoverError = null
         quotaNotice = null
         quotaQuietUntil = null
+        refusedReasoning = null
         run.follower?.start()
         if (wasStarted) {
             startTerminal(prevColors)
@@ -1650,6 +1673,9 @@ class AgentSession(
                 }
                 if (event is AgentEvent.AssistantMessage) {
                     event.blocks.filterIsInstance<Block.Text>().forEach { terminal.recordAssistantText(it.text) }
+                    if (account.provider == Provider.Local && event.at >= startedAt) {
+                        SwingUtilities.invokeLater { if (run === newRun && !ended) noteReasoning(event) }
+                    }
                 }
                 if (event is AgentEvent.ModelObserved && event.at >= startedAt) {
                     SwingUtilities.invokeLater { if (run === newRun) observeModel(newRun, event) }

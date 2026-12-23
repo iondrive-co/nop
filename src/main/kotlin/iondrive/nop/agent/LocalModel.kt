@@ -55,6 +55,33 @@ internal object LocalModel {
         onFailure = { UsageReading.unavailable(it.message ?: "Local model unavailable.") },
     )
 
+    /** A reasoning level the server's chat template does not have, and the ones it says it has. */
+    data class RefusedReasoning(val level: String, val supported: List<String>) {
+        /** The [supported] levels an account can be set to. */
+        val choices: List<String>
+            get() = Provider.Local.reasoningLevels.filter { level -> supported.any { it.equals(level, ignoreCase = true) } }
+    }
+
+    private val refusal = Regex(
+        """reasoning_effort \\?"([^"\\]+)\\?" is not supported by the chat template, supported levels: ([\w-]+(?:, *[\w-]+)*)""",
+    )
+
+    /**
+     * What [reply] says about a refused reasoning level, or null when it is not such a refusal.
+     *
+     * llama-server lists the levels in this error and nowhere else. Only a message the CLI wrote
+     * itself counts: a model can quote the same words.
+     */
+    fun refusedReasoning(reply: AgentEvent.AssistantMessage): RefusedReasoning? {
+        if (reply.model != CLI_AUTHOR) return null
+        return reply.blocks.filterIsInstance<Block.Text>().firstNotNullOfOrNull { refusal.find(it.text) }?.let { match ->
+            RefusedReasoning(match.groupValues[1], match.groupValues[2].split(',').map(String::trim))
+        }
+    }
+
+    /** The model Claude Code names on a message no model wrote, such as an API error. */
+    private const val CLI_AUTHOR = "<synthetic>"
+
     fun prepare(account: Account, command: AgentCommand): AgentCommand {
         val url = endpoint(account.endpoint ?: DEFAULT_ENDPOINT)
         val model = discover(url)
@@ -70,7 +97,10 @@ internal object LocalModel {
             put("CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS", "1")
             // Standard Messages gateways expect system instructions before the conversation.
             put("CLAUDE_CODE_MODEL_CAPABILITIES", "*=-mid_conv_system,-mid_conv_tool_change")
-            put("CLAUDE_CODE_EFFORT_LEVEL", "medium")
+            // This variable beats --effort, so it is blank when the account names a level. Otherwise
+            // "unset" sends no level at all and the server's own default applies: the CLI's default
+            // is one the model's chat template may not have, and the server refuses every turn over it.
+            put("CLAUDE_CODE_EFFORT_LEVEL", if ("--effort" in command.argv) "" else "unset")
             put("ANTHROPIC_MODEL", model.id)
             // Claude Code also uses its smaller model tiers for background work.
             put("ANTHROPIC_DEFAULT_OPUS_MODEL", model.id)
