@@ -7,6 +7,7 @@ import java.net.InetSocketAddress
 import java.nio.file.Path
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -27,12 +28,24 @@ class LocalModelTest {
             assertEquals(home.toString(), launch.env["CLAUDE_CONFIG_DIR"])
             assertEquals("local-orchid", launch.env["ANTHROPIC_DEFAULT_HAIKU_MODEL"])
             assertEquals("32768", launch.env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"])
+            assertEquals("4096", launch.env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"])
             assertEquals("", launch.env["ANTHROPIC_API_KEY"])
             assertTrue(launch.env.getValue("CLAUDE_CODE_MODEL_CAPABILITIES").contains("-mid_conv_system"))
             assertEquals(listOf("--model", "local-orchid"), launch.argv.slice(1..2))
             assertEquals(listOf("--resume", "previous-session"), launch.argv.dropWhile { it != "--resume" }.take(2))
             assertEquals("Continue.", launch.argv.last())
             assertNull(LocalModel.status(account).unavailable)
+        }
+    }
+
+    @Test
+    fun `a reply is allowed a share of the context, and never more than the CLI would allow it`() {
+        assertEquals(16_384, LocalModel.replyAllowance(131_072))
+        assertEquals(32_000, LocalModel.replyAllowance(1_000_000))
+        withModels("""{"data":[{"id":"local-orchid"}]}""") { endpoint ->
+            val account = Account("local", Provider.Local, dir.toString(), endpoint = endpoint)
+            val launch = LocalModel.prepare(account, Spawn.command(account, dir.toFile()))
+            assertFalse("CLAUDE_CODE_MAX_OUTPUT_TOKENS" in launch.env, "a context of unknown size leaves the CLI's own limit")
         }
     }
 

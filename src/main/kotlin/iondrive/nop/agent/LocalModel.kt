@@ -82,6 +82,33 @@ internal object LocalModel {
     /** The model Claude Code names on a message no model wrote, such as an API error. */
     private const val CLI_AUTHOR = "<synthetic>"
 
+    /**
+     * The built-in tools a local model is given, which is what `--tools` takes. Every tool's
+     * description is sent with every turn, and all of them together, with the lists of skills and
+     * subagents that come with two of them, can fill most of a local model's context before the user
+     * has said anything.
+     *
+     * Left out are web search, which only Anthropic's own servers can run, and what an ordinary coding
+     * session does without: subagents and workflows, which would share the one model, and schedules,
+     * monitors, worktrees, notebooks and plan mode's own tools. The user's MCP servers are not
+     * built-in tools and stay, and so does a skill the user types as a slash command.
+     *
+     * A list of what to keep, so a tool added to the CLI later is left out too. The CLI ignores a name
+     * it does not have, such as PowerShell away from Windows.
+     */
+    val TOOLS: List<String> =
+        listOf("Bash", "PowerShell", "Read", "Edit", "Write", "WebFetch", "AskUserQuestion", "TaskStop")
+
+    /**
+     * The most tokens one reply may take on a model with a context of [context]. The CLI compacts the
+     * conversation once what is left is less than this and about 13,000 more, so its own 32,000, on a
+     * context of that size, has it compact after every step.
+     */
+    internal fun replyAllowance(context: Int): Int = (context / 8).coerceAtMost(CLI_REPLY_ALLOWANCE)
+
+    /** What Claude Code allows a reply when it is not told. */
+    private const val CLI_REPLY_ALLOWANCE = 32_000
+
     fun prepare(account: Account, command: AgentCommand): AgentCommand {
         val url = endpoint(account.endpoint ?: DEFAULT_ENDPOINT)
         val model = discover(url)
@@ -107,7 +134,10 @@ internal object LocalModel {
             put("ANTHROPIC_DEFAULT_SONNET_MODEL", model.id)
             put("ANTHROPIC_DEFAULT_HAIKU_MODEL", model.id)
             put("ANTHROPIC_SMALL_FAST_MODEL", model.id)
-            model.maxContext?.let { put("CLAUDE_CODE_MAX_CONTEXT_TOKENS", it.toString()) }
+            model.maxContext?.let {
+                put("CLAUDE_CODE_MAX_CONTEXT_TOKENS", it.toString())
+                put("CLAUDE_CODE_MAX_OUTPUT_TOKENS", replyAllowance(it).toString())
+            }
         }
         return command.copy(
             argv = command.argv.take(1) + listOf("--model", model.id) + command.argv.drop(1),

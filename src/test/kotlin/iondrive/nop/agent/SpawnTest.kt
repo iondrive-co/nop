@@ -145,6 +145,25 @@ class SpawnTest {
     }
 
     @Test
+    fun `a local account is given only the tools a local model can use, fresh, resumed or private`() {
+        val local = Account("local", Provider.Local, "/home/dev/.local/share/nop/agent/homes/local")
+        val runs = listOf(
+            Spawn.command(local, projectDir, seed = "Count the pears."),
+            Spawn.command(local, projectDir, resumeId = "11111111-2222-3333-4444-555555555555"),
+            Spawn.command(local, projectDir, isPrivate = true),
+        )
+
+        for (run in runs) {
+            // One argument: the flag takes a list, and as a word of its own would go on to take what follows.
+            val tools = run.argv.single { it.startsWith("--tools") }.removePrefix("--tools=").split(",")
+            assertTrue(tools.containsAll(listOf("Bash", "Read", "Edit", "Write", "AskUserQuestion")), "$tools")
+            for (left in listOf("WebSearch", "Agent", "Workflow", "Monitor", "Skill")) assertFalse(left in tools, left)
+        }
+        assertEquals(listOf("--", "Count the pears."), runs.first().argv.takeLast(2))
+        assertTrue(Spawn.command(claude(), projectDir).argv.none { it.startsWith("--tools") }, "a Claude account keeps every tool")
+    }
+
+    @Test
     fun `a handover to Opus 5 point 5 requests xhigh effort on its first turn`() {
         val seed = "Continue the handed-over task."
         for (reasoning in listOf("xHigh", "xhigh")) {

@@ -57,6 +57,7 @@ object Spawn {
         }
         account.provider.reasoningLevels.firstOrNull { it.equals(account.reasoning, ignoreCase = true) }
             ?.let { argv += listOf("--effort", it.lowercase()) }
+        if (account.provider == Provider.Local) argv += "--tools=" + LocalModel.TOOLS.joinToString(",")
 
         // A fresh run gets an id nop chooses, because knowing it before the CLI starts is what lets
         // the tailer name the transcript file it is about to watch — the alternative is guessing
