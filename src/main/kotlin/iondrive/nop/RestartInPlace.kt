@@ -31,7 +31,7 @@ import kotlin.system.exitProcess
 object RestartInPlace {
 
     /** A restart the user has agreed to, waiting for the windows to close. */
-    class Pending(val launcher: Path, val out: Handover.Outgoing)
+    class Pending(val launcher: Path, val out: Handover.Outgoing, val recovery: Boolean = false)
 
     @Volatile
     var pending: Pending? = null
@@ -46,11 +46,14 @@ object RestartInPlace {
      *
      * Arms a watchdog too: if the windows have not finished closing in [WATCHDOG_MS], the exec goes
      * ahead without them, because every terminal is already waiting on it.
+     *
+     * [recovery] is a restart nop makes by itself because something in this process has gone wrong.
+     * It starts this same version again, whatever update is staged: see [startedBy].
      */
-    fun prepare(launcher: Path) {
+    fun prepare(launcher: Path, recovery: Boolean = false) {
         if (!Handover.supported) {
             Log.info("restarting: $launcher starts once this nop has exited")
-            pending = Pending(launcher, Handover.Outgoing())
+            pending = Pending(launcher, Handover.Outgoing(), recovery)
             return
         }
         SlackBrowsers.leaveForExec()
@@ -82,7 +85,7 @@ object RestartInPlace {
             terminals.sessionTab?.let { out.views[root.toString()] = it.name }
         }
         Log.info("restarting: handing over ${out.agents.size} agent tab(s) and ${out.shells.size} terminal(s) to $launcher")
-        pending = Pending(launcher, out)
+        pending = Pending(launcher, out, recovery)
         thread(isDaemon = true, name = "restart-watchdog") {
             Thread.sleep(WATCHDOG_MS)
             Log.warn("restarting: the windows have not closed after ${WATCHDOG_MS / 1000}s; going ahead without them")
@@ -114,12 +117,23 @@ object RestartInPlace {
             .getOrNull()
         // An update staged in the background is what starts, from its own directory, rather than this
         // build: see [SelfUpdate]. Nothing this nop started from moves.
-        val launcher = SelfUpdate.restartTarget() ?: p.launcher
+        val launcher = startedBy(p, SelfUpdate::restartTarget)
         if (manifest != null && Handover.supported) {
             Handover.exec(launcher, manifest, p.out.fds, Restart.successorEnvironment(System.getenv()))
         }
         runCatching { Restart.startSuccessor(launcher) }.onFailure { Log.error("restart: could not start $launcher", it) }
         exitProcess(0)
+    }
+
+    /**
+     * The launcher [p] starts: the [staged] update's, or this version's own again when nop restarts to
+     * recover. Whatever broke this process (no threads or memory left, say) can break the next start
+     * too, and an update started into that is blamed for it and takes the terminals down with it.
+     */
+    internal fun startedBy(p: Pending, staged: () -> Path?): Path {
+        if (!p.recovery) return staged() ?: p.launcher
+        Log.info("restarting: to recover, so into ${p.launcher} again; an update waits for the next ordinary restart")
+        return p.launcher
     }
 
     /**

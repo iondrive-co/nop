@@ -393,15 +393,80 @@ class UpdaterTest {
         val old = place(home, "1.0.0")
         assertNotNull(SelfUpdate.restartTarget(old, updater))
 
+        SelfUpdate.noteStarted(place(tmp.resolve("opt/nop-9.9.9"), "9.9.9"), updater)
+
         // 9.9.9 died before it was up: the next start is 1.0.0 again, since the home never moved.
-        assertEquals(Version(9, 9, 9), SelfUpdate.noteFailedStarts(old, updater))
+        val back = SelfUpdate.noteFailedStarts(old, updater) { _, _, _ -> null }!!
+        assertEquals(Version(9, 9, 9), back.version)
+        assertFalse(back.retried)
 
         val image = updater.images(home).single()
         assertTrue(image.failed)
+        assertEquals(back.reason, image.failure)
         assertFalse(image.launcher.exists(), "a failed version keeps only its markers")
         assertTrue(Files.isDirectory(home, LinkOption.NOFOLLOW_LINKS))
         assertNull(SelfUpdate.restartTarget(old, updater))
         assertNull(SelfUpdate.redirectAtStart(old, updater, automatic = true))
+    }
+
+    private val launcherCrash = CrashRecord(
+        42, "SIGSEGV",
+        listOf(CrashRecord.Frame("setenv", "libc.so.6", "0x41789"), CrashRecord.Frame("jvmLauncherStartJvm", "nop", "0x233c")),
+    )
+
+    @Test
+    fun `a version whose launcher died is not given up on, and is tried again by a start but not a restart`() {
+        val home = install()
+        publish()
+        val updater = updater()
+        updater.stage(home, updater.latest())
+        val old = place(home, "1.0.0")
+        assertNotNull(SelfUpdate.restartTarget(old, updater, handover = true))
+
+        var asked: Pair<Long?, Path>? = null
+        val back = SelfUpdate.noteFailedStarts(old, updater) { pid, exe, _ -> asked = pid to exe; launcherCrash }!!
+
+        assertEquals(ProcessHandle.current().pid() to tmp.resolve("opt/nop-9.9.9/bin/nop"), asked)
+        assertTrue(back.retried)
+        assertEquals("SIGSEGV in setenv (libc.so.6 + 0x41789) ← jvmLauncherStartJvm (nop + 0x233c), core of pid 42", back.reason)
+        val image = updater.images(home).single()
+        assertFalse(image.failed || image.tried)
+        assertTrue(image.launcher.exists(), "its files stay")
+
+        assertNull(SelfUpdate.restartTarget(old, updater, handover = true), "not with terminals to lose")
+        val dead = UpdateProbe.Outcome.Failed("it crashed with signal 11 (SIGSEGV)")
+        assertNull(SelfUpdate.redirectAtStart(old, updater, automatic = true) { dead }, "a launcher that still dies costs no start")
+        assertEquals(image.launcher, SelfUpdate.redirectAtStart(old, updater, automatic = true) { UpdateProbe.Outcome.TooOld })
+
+        SelfUpdate.check(old, updater)
+        assertNull(SelfUpdate.noteFailedStarts(old, updater) { _, _, _ -> launcherCrash }?.takeIf { !it.retried })
+        SelfUpdate.check(old, updater)
+        val ready = SelfUpdate.status as SelfUpdate.Status.Ready
+        assertFalse(ready.atRestart)
+        assertEquals(back.reason, ready.launcherDeath)
+        SelfUpdate.status = SelfUpdate.Status.Idle
+    }
+
+    @Test
+    fun `a core from the launcher outranks the marker, and one from the JVM is the version's own failure`() {
+        val home = install()
+        publish()
+        val updater = updater()
+        updater.stage(home, updater.latest())
+        val old = place(home, "1.0.0")
+        val new = place(tmp.resolve("opt/nop-9.9.9"), "9.9.9")
+
+        // nop ran, exec'd its launcher again to change cgroup, and that one died.
+        SelfUpdate.restartTarget(old, updater)
+        SelfUpdate.noteStarted(new, updater)
+        assertTrue(SelfUpdate.noteFailedStarts(old, updater) { _, _, _ -> launcherCrash }!!.retried)
+
+        SelfUpdate.redirectAtStart(old, updater, automatic = true) { UpdateProbe.Outcome.TooOld }
+        val jvm = CrashRecord(42, "SIGABRT", listOf(CrashRecord.Frame(null, "libjvm.so", "0x10"), CrashRecord.Frame("main", "nop", "0x167c")))
+        assertFalse(SelfUpdate.noteFailedStarts(old, updater) { _, _, _ -> jvm }!!.retried)
+        SelfUpdate.check(old, updater)
+        assertTrue("SIGABRT" in (SelfUpdate.status as SelfUpdate.Status.Failed).reason)
+        SelfUpdate.status = SelfUpdate.Status.Idle
     }
 
     @Test

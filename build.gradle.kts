@@ -6,8 +6,14 @@ import java.awt.RenderingHints
 import java.awt.image.BufferedImage
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.time.LocalDateTime
 import javax.imageio.ImageIO
 import java.util.Properties
+import java.util.jar.Attributes
+import java.util.jar.JarFile
+import java.util.jar.Manifest
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 plugins {
     kotlin("jvm") version "2.2.20"
@@ -527,6 +533,45 @@ val stampImage = tasks.register("stampImage") {
 }
 tasks.configureEach {
     if (name == "createDistributable") finalizedBy(stampImage)
+}
+
+// Keeps what jpackage's Linux launcher sends itself small enough to always arrive whole.
+//
+// The launcher forks; the child reads nop.cfg and writes every JVM argument to the parent down a pipe,
+// and the parent takes it with one read() whose length it never checks (LinuxLauncher.c, JDK 21). With
+// all 75 jars on the classpath that was over 8 KB. A pipe normally holds 64 KB, but the kernel gives a
+// user with too many pipes open (fs.pipe-user-pages-soft) ones that hold 8, so the parent got half,
+// took the uninitialised rest for pointers and died in setenv, before any of nop had run: that ended
+// an update to 2.1.4 on 2026-12-22, and every terminal with it. So nop.cfg names one jar, holding
+// nothing but a manifest that lists the real ones in the same order.
+tasks.configureEach {
+    if (name != "createDistributable" || !System.getProperty("os.name").startsWith("Linux")) return@configureEach
+    val appDir = layout.buildDirectory.dir("compose/binaries/main/app/nop/lib/app")
+    doLast {
+        val app = appDir.get().asFile
+        val cfg = app.resolve("nop.cfg")
+        val prefix = "app.classpath=\$APPDIR/"
+        val lines = cfg.readLines()
+        val jars = lines.filter { it.startsWith(prefix) }.map { it.removePrefix(prefix) }
+        if (jars.isEmpty() || lines.any { it.startsWith("app.classpath=") && !it.startsWith(prefix) }) {
+            throw GradleException("$cfg does not list its classpath the way this build expects")
+        }
+        val manifest = Manifest()
+        manifest.mainAttributes[Attributes.Name.MANIFEST_VERSION] = "1.0"
+        manifest.mainAttributes[Attributes.Name.CLASS_PATH] = jars.joinToString(" ") { uri(it).rawPath.substringAfterLast('/') }
+        ZipOutputStream(app.resolve("classpath.jar").outputStream()).use { zip ->
+            // A fixed date, so the same jars make the same file and an update need not carry it.
+            zip.putNextEntry(ZipEntry(JarFile.MANIFEST_NAME).apply { timeLocal = LocalDateTime.of(1980, 1, 1, 0, 0) })
+            manifest.write(zip)
+            zip.closeEntry()
+        }
+        val first = lines.indexOfFirst { it.startsWith(prefix) }
+        val slim = lines.filterIndexed { i, line -> i == first || !line.startsWith(prefix) }
+            .map { if (it.startsWith(prefix)) "${prefix}classpath.jar" else it }
+        cfg.writeText(slim.joinToString("\n", postfix = "\n"))
+        // Well under the 4 KB of a single page, with room for a long install path in each $APPDIR.
+        if (cfg.length() > 2048) throw GradleException("$cfg is ${cfg.length()} bytes: too much for the launcher's pipe, see above")
+    }
 }
 
 // Convenience: runs continuous mode + a desktop notification on every successful rebuild,

@@ -24,7 +24,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  * version, handing the running agents and terminals over to it as any restart does — or, when its
  * build cannot take those over, the next start does ([redirectAtStart]). The install's home moves to
  * the new version only once it has come up ([markHealthy]); one that never does is marked failed by
- * the next start, which is the old version again because the home never moved.
+ * the next start, which is the old version again because the home never moved. One whose launcher died
+ * before any of its code ran is not to blame for that, and the next start from scratch tries it again
+ * ([noteFailedStarts]).
  *
  * Only a release install is updated: a build from a checkout, or a copy of one (see [Installation]),
  * is updated by rebuilding, and nop asks GitHub nothing on its behalf. A release installed somewhere
@@ -59,9 +61,10 @@ object SelfUpdate {
 
         /**
          * [version] is staged. [atRestart] says whether the next restart starts it with every
-         * terminal carried over; when not, it starts at nop's next start instead.
+         * terminal carried over; when not, it starts at nop's next start instead. [launcherDeath] is
+         * how its launcher died when it was last started, if that is why.
          */
-        data class Ready(val version: Version, val atRestart: Boolean) : Status
+        data class Ready(val version: Version, val atRestart: Boolean, val launcherDeath: String? = null) : Status
 
         /** The last check failed, for [reason]; the next one tries again. */
         data class Failed(val reason: String) : Status
@@ -71,8 +74,11 @@ object SelfUpdate {
     var status: Status by mutableStateOf(Status.Idle)
         internal set
 
-    /** A version this start found had been tried and never came up, so nop went back from it. */
-    var rolledBack: Version? by mutableStateOf(null)
+    /** A version that was started and never came up, [reason] being why, and whether it is started again. */
+    data class RolledBack(val version: Version, val reason: String, val retried: Boolean)
+
+    /** The version this start found had been tried and never came up, so nop went back from it. */
+    var rolledBack: RolledBack? by mutableStateOf(null)
         private set
 
     /** Why a version that came up could not be copied over the app bundle the user starts, on macOS. */
@@ -247,7 +253,8 @@ object SelfUpdate {
             is Located.At -> at.place
         }
         rememberInstalled(place)
-        noteFailedStarts(place, updater)?.let { rolledBack = it }
+        // Off the calling thread, which has windows to open: it asks the journal how the version died.
+        executor.execute { noteFailedStarts(place, updater)?.let { rolledBack = it } }
         if (!automatic) {
             status = Status.Disabled
             return
@@ -300,10 +307,13 @@ object SelfUpdate {
             val withdrawn = images.filter { it.version > latest.version && !it.tried && !it.failed }.map { it.dir }.toSet()
             if (withdrawn.isNotEmpty()) updater.prune(place.home, images.map { it.dir }.toSet() - withdrawn)
             if (latest.version <= place.version) return@runCatching Status.Current
-            if (images.any { it.version == latest.version && it.failed }) {
-                return@runCatching Status.Failed("${latest.version} did not start here before, so nop stays on ${place.version}")
+            images.firstOrNull { it.version == latest.version && it.failed }?.let { failed ->
+                val why = failed.failure ?: "no cause was recorded"
+                return@runCatching Status.Failed("${latest.version} did not start here before ($why), so nop stays on ${place.version}")
             }
-            candidate(place, updater)?.takeIf { it.version >= latest.version }?.let { return@runCatching Status.Ready(it.version, carries(it)) }
+            candidate(place, updater)?.takeIf { it.version >= latest.version }?.let {
+                return@runCatching Status.Ready(it.version, carries(it) && it.launcherDeath == null, it.launcherDeath)
+            }
             Log.info("update: downloading ${latest.version} to stage beside ${place.home}")
             val reuse = listOf(place.image) + images.filter { it.healthy && it.dir != place.image }.map { it.dir }
             val staged = updater.stage(place.home, latest, reuse) { done, total -> status = Status.Downloading(latest.version, done, total) }
@@ -359,6 +369,13 @@ object SelfUpdate {
             )
             return null
         }
+        if (handover && image.launcherDeath != null) {
+            Log.info(
+                "update: ${image.version} starts at nop's next start, not this restart, which has terminals to carry over: " +
+                    "its launcher died the last time (${image.launcherDeath})",
+            )
+            return null
+        }
         return runCatching { start(place, image, "restarting into", updater) }
             .onFailure { Log.error("update: could not start ${image.version}", it) }
             .getOrNull()
@@ -367,17 +384,45 @@ object SelfUpdate {
     /**
      * The launcher a starting nop should exec in place of itself: a newer version staged beside the
      * install, or one already installed there that this older launcher does not know of. Null to
-     * carry on. Only for a start with nothing running yet, since nothing is carried over.
+     * carry on. Only for a start with nothing running yet, since nothing is carried over. A version
+     * whose launcher died before has to answer [probe] first, so that a launcher which still does not
+     * work costs this start a moment and not the whole nop.
      */
     fun redirectAtStart(): Path? =
         (located as? Located.At)?.place?.let { redirectAtStart(it, updater, Settings.loadAutoUpdate()) }
 
-    internal fun redirectAtStart(place: Place, updater: Updater, automatic: Boolean): Path? {
+    internal fun redirectAtStart(
+        place: Place,
+        updater: Updater,
+        automatic: Boolean,
+        probe: (Path) -> UpdateProbe.Outcome = UpdateProbe::run,
+    ): Path? {
         val image = runCatching { candidate(place, updater) }.getOrNull() ?: return null
         if (!image.tried && !automatic) return null
+        if (image.launcherDeath != null) {
+            (probe(image.launcher) as? UpdateProbe.Outcome.Failed)?.let { outcome ->
+                Log.warn("update: not starting ${image.version} yet: its launcher died before (${image.launcherDeath}), and tried again now ${outcome.why}")
+                return null
+            }
+        }
         return runCatching { start(place, image, "starting", updater) }
             .onFailure { Log.error("update: could not start ${image.version}", it) }
             .getOrNull()
+    }
+
+    /**
+     * Called as soon as nop's own code runs, to leave word that the launcher did its part: a version
+     * that ends after this ended by its own doing. Only for one being started for the first time.
+     */
+    fun noteStarted() {
+        (located as? Located.At)?.place?.let { noteStarted(it, updater) }
+    }
+
+    internal fun noteStarted(place: Place, updater: Updater) {
+        runCatching {
+            if (!Files.exists(place.image.resolve(Updater.TRIED)) || Files.exists(place.image.resolve(Updater.HEALTHY))) return
+            updater.mark(place.image, Updater.STARTED)
+        }.onFailure { Log.warn("update: could not note that ${place.version} started: $it") }
     }
 
     /**
@@ -437,7 +482,12 @@ object SelfUpdate {
 
     private fun start(place: Place, image: Updater.Image, doing: String, updater: Updater): Path {
         if (!image.tried) {
-            updater.mark(image.dir, Updater.TRIED, "from=${place.image}\nfromVersion=${place.version}\n")
+            // The pid is this one's, since an exec keeps it; it is what a crash is looked up by.
+            updater.mark(
+                image.dir, Updater.TRIED,
+                "from=${place.image}\nfromVersion=${place.version}\n" +
+                    if (Handover.supported) "pid=${ProcessHandle.current().pid()}\n" else "",
+            )
         }
         Log.info("update: $doing ${image.version} in place of ${place.version}")
         return image.launcher
@@ -452,15 +502,33 @@ object SelfUpdate {
 
     /**
      * A version that was started and never came up — a start that is not that version is the old one
-     * again, so it did not — is marked failed and not tried again.
+     * again, so it did not — is marked failed, with why, and not tried again. Unless it was the
+     * launcher that died, before any of the version's own code ran: that is put back to staged, for
+     * the next start from scratch ([redirectAtStart]).
      */
-    internal fun noteFailedStarts(place: Place, updater: Updater): Version? = runCatching {
-        var failed: Version? = null
+    internal fun noteFailedStarts(
+        place: Place,
+        updater: Updater,
+        crash: (pid: Long?, exe: Path, sinceMillis: Long) -> CrashRecord? = CrashRecord::find,
+    ): RolledBack? = runCatching {
+        var failed: RolledBack? = null
         for (image in updater.images(place.home)) {
             if (!image.tried || image.healthy || image.failed || same(image.dir, place.image)) continue
-            updater.fail(image.dir)
-            failed = image.version
-            Log.warn("update: ${image.version} was started and never came up; this is ${place.version} again, and ${image.version} is not tried again")
+            val died = updater.triedAs(image.dir)?.let { (at, pid) -> crash(pid, image.launcher, at) }
+            // What the core shows outranks the marker: nop execs its launcher again early on, to move
+            // itself to a cgroup of its own, and that launcher can be the one that dies.
+            val inLauncher = died?.inLauncher ?: !image.started
+            val reason = when {
+                died != null -> died.describe()
+                inLauncher -> "its launcher ended before any of nop ran, and left no core dump"
+                else -> "it ended before its windows were up, and left no core dump"
+            }
+            if (inLauncher) updater.launcherDied(image.dir, reason) else updater.fail(image.dir, reason)
+            failed = RolledBack(image.version, reason, retried = inLauncher)
+            Log.warn(
+                "update: ${image.version} was started and never came up: $reason. This is ${place.version} again, and ${image.version} is " +
+                    if (inLauncher) "tried again when nop is next started from scratch" else "not tried again",
+            )
         }
         failed
     }.getOrNull()

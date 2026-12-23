@@ -351,6 +351,21 @@ object AgentMessages {
         startPump()
     }
 
+    /**
+     * The user's Deliver for a message held behind a draft nop thinks may be in [session]'s prompt:
+     * they have looked and the prompt is empty, so it, and everything waiting behind it, goes in.
+     */
+    fun deliverPastDraft(session: AgentSession, held: Held) {
+        if (held !in session.inbox) return
+        session.run.session.forgetDraft()
+        Log.info("agent message ${held.id} to ${session.shortId}: the user says its prompt holds no draft")
+        deliver(session, held)
+    }
+
+    /** Whether [s] is holding its messages back only for a draft that may be in its prompt. */
+    fun heldForDraft(s: AgentSession, now: Long = System.currentTimeMillis()): Boolean =
+        waitReason(s, now) == DRAFT_WAIT
+
     /** Starts typing in what is already approved: messages a restart carried across, waiting to go in. */
     internal fun startPump() {
         pump(System.currentTimeMillis())
@@ -484,14 +499,21 @@ object AgentMessages {
             s.account.provider == Provider.OpenAI -> when {
                 terminal.submitting -> "nop has finished delivering another message"
                 s.usesControlDelivery && !s.run.controlReady -> s.run.startupQuestion ?: "Codex has opened its conversation"
-                !s.usesControlDelivery && terminal.mayHoldDraft(now) -> "the draft in its prompt is sent or cleared"
+                !s.usesControlDelivery && terminal.mayHoldDraft(now) -> DRAFT_WAIT
                 !s.usesControlDelivery && terminal.lastSubmitAt > 0L && now - terminal.lastSubmitAt < BETWEEN_SUBMITS_MS -> "the prompt has finished sending"
                 else -> null
             }
             s.activity == Activity.Asking -> "the question it is asking has been answered"
+            // Claude Code queues a prompt typed in mid-turn and reads it only once the turn ends, which
+            // in a long turn can be hours. Meanwhile each redraw of its queue copies the whole list into
+            // the scrollback, so the messages look delivered many times over. Held here instead, they
+            // wait where the user can see them and go in between turns, each after the last has begun.
+            s.account.provider == Provider.Anthropic && s.activity == Activity.Working -> TURN_WAIT
             terminal.submitting -> "nop has finished typing another message into it"
-            terminal.mayHoldDraft(now) -> "the draft in its prompt is sent or cleared"
+            terminal.mayHoldDraft(now) -> DRAFT_WAIT
             terminal.lastSubmitAt > 0L && now - terminal.lastSubmitAt < BETWEEN_SUBMITS_MS -> "the prompt has finished sending"
+            s.account.provider == Provider.Anthropic && terminal.lastSubmitAt > 0L &&
+                s.activitySince < terminal.lastSubmitAt && now - terminal.lastSubmitAt < TAKE_UP_MS -> TURN_WAIT
             else -> null
         }
     }
@@ -645,6 +667,11 @@ object AgentMessages {
     private const val PUMP_MS = 500
     internal const val BETWEEN_SUBMITS_MS = 1500L
     private const val BOOT_MS = 5000L
+    private const val DRAFT_WAIT = "the draft in its prompt is sent or cleared"
+    private const val TURN_WAIT = "its current turn has finished"
+
+    /** How long a prompt just submitted to Claude Code may take to start its turn, before nop stops waiting to see it. */
+    internal const val TAKE_UP_MS = 20_000L
     private const val MAX_CHARS = 32_000
     private const val MAX_HELD = 20
     private const val MIN_ID_PREFIX = 4

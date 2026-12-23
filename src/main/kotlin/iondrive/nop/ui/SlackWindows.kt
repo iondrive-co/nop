@@ -65,9 +65,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.intui.standalone.theme.IntUiTheme
-import org.jetbrains.jewel.intui.standalone.theme.darkThemeDefinition
 import org.jetbrains.jewel.intui.standalone.theme.default
-import org.jetbrains.jewel.intui.standalone.theme.lightThemeDefinition
 import org.jetbrains.jewel.ui.ComponentStyling
 import org.jetbrains.jewel.ui.component.OutlinedButton
 import org.jetbrains.jewel.ui.component.Text
@@ -470,7 +468,7 @@ private fun SlackFloatingWindow(
             }.debounce(300).distinctUntilChanged().collect(::applyReported)
         }
         IntUiTheme(
-            theme = if (dark) JewelTheme.darkThemeDefinition() else JewelTheme.lightThemeDefinition(),
+            theme = ThemeFonts.theme(dark),
             styling = ComponentStyling.default(),
         ) {
             CompositionLocalProvider(LocalWindow provides window, LocalTerminalBottomInset provides 0.dp) {

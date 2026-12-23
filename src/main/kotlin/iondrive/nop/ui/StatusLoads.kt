@@ -58,6 +58,28 @@ internal object StatusLoads {
         last[key(root)] = Loaded(status, headSha, generation)
     }
 
+    /** The commit panel's ticks as a view left them, with the change list and HEAD they were set against. */
+    private data class Ticks(val selection: CommitSelection, val paths: Set<String>, val headSha: String?)
+
+    private val ticks = ConcurrentHashMap<Path, Ticks>()
+
+    /** Records the view's ticks, set against the change list [paths] at [headSha], for the next view of [root]. */
+    fun keepTicks(root: Path, selection: CommitSelection, paths: Set<String>, headSha: String?) {
+        ticks[key(root)] = Ticks(selection, paths, headSha)
+    }
+
+    /**
+     * The ticks for a view of [root] opening on [loaded]: the last view's, carried across whatever the
+     * change list did since, the same way a reload carries them. Every change is ticked only when no
+     * view of [root] has had ticks yet. Kept apart from [last] because a walk finishing after the view
+     * left updates that without them, and the ticks must be reconciled from the list they were set on.
+     */
+    fun ticks(root: Path, loaded: Loaded, writing: Boolean): CommitSelection {
+        val paths = loaded.status.changes.map { it.path }.toSet()
+        val kept = ticks[key(root)] ?: return CommitSelection.loaded(paths)
+        return kept.selection.reconcile(kept.paths, paths, headMoved = kept.headSha != loaded.headSha, writing = writing)
+    }
+
     /**
      * Walks [root]'s status, or waits for the walk already running there. Joining means the answer
      * can predate an edit made while the walk ran; the view's poll walks again on its next change.

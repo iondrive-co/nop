@@ -84,9 +84,14 @@ class UpdateUiTest {
             SelfUpdate.Status.Current,
             SelfUpdate.Status.Downloading(Version(9, 9, 9), 50, 200),
             SelfUpdate.Status.Ready(Version(9, 9, 9), atRestart = false),
+            SelfUpdate.Status.Ready(Version(9, 9, 9), atRestart = false, launcherDeath = "SIGSEGV in setenv"),
             SelfUpdate.Status.Failed("could not reach api.github.com"),
         )
         for (status in statuses) assertTrue(updateStatusLine(status).isNotBlank())
+        assertTrue("SIGSEGV in setenv" in updateStatusLine(statuses[7]))
+        for (retried in listOf(true, false)) {
+            assertTrue("SIGSEGV in setenv" in rolledBackLine(SelfUpdate.RolledBack(Version(9, 9, 9), "SIGSEGV in setenv", retried)))
+        }
         assertTrue("25%" in updateStatusLine(SelfUpdate.Status.Downloading(Version(9, 9, 9), 50, 200)))
     }
 }

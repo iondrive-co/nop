@@ -217,9 +217,23 @@ fun App(
     // once the real status landed a moment later.
     var statusLoaded by remember(projectPath) { mutableStateOf(lastLoaded != null) }
     var stashes by remember(projectPath) { mutableStateOf<List<StashEntry>>(emptyList()) }
-    // The commit panel's ticks, and which of them nop set by itself. See [CommitSelection].
+    // The commit panel's ticks, and which of them nop set by itself. See [CommitSelection]. A project
+    // switch rebuilds this view, so it opens on the ticks the last view of this repository left.
     var commitSelection by remember(projectPath) {
-        mutableStateOf(lastLoaded?.let { CommitSelection.loaded(it.status.changes.map { c -> c.path }.toSet()) } ?: CommitSelection())
+        mutableStateOf(
+            repo?.let { r ->
+                lastLoaded?.let {
+                    StatusLoads.ticks(r.rootDir, it, writing = Settings.loadCommitMessageDraft(r.rootDir).isNotBlank())
+                }
+            } ?: CommitSelection(),
+        )
+    }
+    // Hands the ticks over as they change. Each is kept with the change list and HEAD it was set
+    // against, so a reload that lands just as the view goes is reconciled again by the next one.
+    LaunchedEffect(commitSelection, status, headSha, statusLoaded) {
+        if (repo != null && statusLoaded) {
+            StatusLoads.keepTicks(repo.rootDir, commitSelection, status.changes.map { it.path }.toSet(), headSha)
+        }
     }
     var commitRowSelection by remember(projectPath) { mutableStateOf(CommitRowSelection()) }
     LaunchedEffect(status.changes) {

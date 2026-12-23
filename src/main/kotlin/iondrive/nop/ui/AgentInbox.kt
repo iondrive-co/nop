@@ -49,13 +49,18 @@ fun AgentInbox(session: AgentSession, modifier: Modifier = Modifier) {
     // Ticks so a delivered message's "waiting until" line follows the tab as it starts or answers.
     val now = rememberNow(1_000L)
 
+    // Capped and scrolled: it sits above the terminal in the same column, and uncapped, a few
+    // messages pushed the terminal to no height at all, where nothing could be typed into it,
+    // including the Enter that clears the draft the messages were waiting on.
     Column(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 10.dp, vertical = 6.dp)
+            .heightIn(max = INBOX_MAX_HEIGHT)
             .clip(RoundedCornerShape(8.dp))
             .background(JewelTheme.globalColors.panelBackground)
             .border(1.dp, warn.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+            .verticalScroll(rememberScrollState())
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -105,6 +110,14 @@ fun AgentInbox(session: AgentSession, modifier: Modifier = Modifier) {
                                 Text("Deliver")
                             }
                         }
+                        // nop reads a draft off keystrokes and the screen, and errs towards one; only the
+                        // user can see the prompt is empty, and without this nothing they could press here
+                        // would let the message through.
+                        if (!session.ended && AgentMessages.heldForDraft(session, now)) {
+                            OutlinedButton(onClick = { AgentMessages.deliverPastDraft(session, message) }) {
+                                Text("Its prompt is empty: deliver now")
+                            }
+                        }
                         OutlinedButton(onClick = { AgentMessages.discard(session, message) }) { Text("Discard") }
                         // Only for a sender in this tab's own project, the one case the switch covers.
                         if (!message.approved && !session.ended &&
@@ -120,6 +133,9 @@ fun AgentInbox(session: AgentSession, modifier: Modifier = Modifier) {
         }
     }
 }
+
+/** About two messages: enough to read and act on, while the terminal below keeps the rest of the tab. */
+private val INBOX_MAX_HEIGHT = 320.dp
 
 private fun agoLabel(ms: Long): String = when {
     ms < 60_000 -> "just now"

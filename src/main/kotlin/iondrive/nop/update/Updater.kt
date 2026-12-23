@@ -35,8 +35,10 @@ import java.util.zip.ZipFile
  * and a version that never comes up leaves the home where it was.
  *
  * A version directory carries markers: [STAMP] once every file in it matched the signed manifest and
- * its launcher answered [UpdateProbe], [TRIED] once a nop started it, then [HEALTHY] when that start
- * came up or [FAILED] when it did not.
+ * its launcher answered [UpdateProbe], [TRIED] once a nop started it, [STARTED] once its own code ran,
+ * then [HEALTHY] when that start came up or [FAILED] when it did not. A start that ended in the
+ * launcher, before any of its code ran, says nothing about the version: that leaves [LAUNCHER_DIED]
+ * in place of [TRIED], and it is started again.
  *
  * On macOS the image is an app bundle and so is each version: a home `nop.app` has versions
  * `nop-1.2.6.app` beside it, each with its launcher at `Contents/MacOS/nop` ([launcherIn]).
@@ -64,6 +66,12 @@ class Updater(
         val tried: Boolean,
         val healthy: Boolean,
         val failed: Boolean,
+        /** Whether nop's own code ran when it was started; see [STARTED]. */
+        val started: Boolean = false,
+        /** Why it failed, when it did and that was written down. */
+        val failure: String? = null,
+        /** How its launcher died the last time it was started, when that is how the start ended. */
+        val launcherDeath: String? = null,
     ) {
         val launcher: Path get() = launcherIn(dir)
     }
@@ -129,6 +137,10 @@ class Updater(
                 tried = Files.exists(dir.resolve(TRIED)),
                 healthy = Files.exists(dir.resolve(HEALTHY)),
                 failed = Files.exists(dir.resolve(FAILED)),
+                started = Files.exists(dir.resolve(STARTED)),
+                failure = markerText(dir, FAILED),
+                // One that came up since is not held back by an earlier death.
+                launcherDeath = markerText(dir, LAUNCHER_DIED).takeUnless { Files.exists(dir.resolve(HEALTHY)) },
             )
         }.sortedBy { it.version }
     }
@@ -246,6 +258,23 @@ class Updater(
         Files.writeString(image.resolve(marker), text)
     }
 
+    private fun markerText(image: Path, marker: String): String? =
+        runCatching { Files.readString(image.resolve(marker)).trim() }.getOrNull()?.takeIf { it.isNotEmpty() }
+
+    /** When [image] was last started, in epoch millis, and as which process where that is known. */
+    fun triedAs(image: Path): Pair<Long, Long?>? = runCatching {
+        val tried = image.resolve(TRIED)
+        val props = Files.newInputStream(tried).use { s -> Properties().apply { load(s) } }
+        Files.getLastModifiedTime(tried).toMillis() to props.getProperty("pid")?.toLongOrNull()
+    }.getOrNull()
+
+    /** Marks [image] as staged and not yet started again, after its launcher died for [reason]. */
+    fun launcherDied(image: Path, reason: String) = synchronized(lock) {
+        mark(image, LAUNCHER_DIED, reason + "\n")
+        Files.deleteIfExists(image.resolve(STARTED))
+        Files.deleteIfExists(image.resolve(TRIED))
+    }
+
     /** What [TRIED] in [image] says it was started from, or null. */
     fun triedFrom(image: Path): Pair<Path, Version?>? {
         val props = runCatching { Files.newInputStream(image.resolve(TRIED)).use { s -> Properties().apply { load(s) } } }
@@ -255,11 +284,11 @@ class Updater(
     }
 
     /**
-     * Marks [image] as a version that did not come up, and drops its files: only the markers stay,
-     * so the same release is not downloaded and tried again.
+     * Marks [image] as a version that did not come up, for [reason], and drops its files: only the
+     * markers stay, so the same release is not downloaded and tried again.
      */
-    fun fail(image: Path) = synchronized(lock) {
-        mark(image, FAILED)
+    fun fail(image: Path, reason: String = "") = synchronized(lock) {
+        mark(image, FAILED, reason)
         Files.list(image).use { s -> s.toList() }
             .filter { it.fileName.toString() !in MARKERS }
             .forEach { deleteTree(it) }
@@ -542,7 +571,13 @@ class Updater(
         /** The version was started and did not come up; it is not tried again. */
         const val FAILED = ".update-failed"
 
-        private val MARKERS = setOf(STAMP, TRIED, HEALTHY, FAILED)
+        /** In a version directory: nop's own code ran when it was started, so the launcher did its part. */
+        const val STARTED = ".update-started"
+
+        /** In a version directory: its launcher died when it was started, and how. */
+        const val LAUNCHER_DIED = ".update-launcher-died"
+
+        private val MARKERS = setOf(STAMP, TRIED, HEALTHY, FAILED, STARTED, LAUNCHER_DIED)
 
         const val DOWNLOAD = "download"
         const val UNPACKING = "unpacking"

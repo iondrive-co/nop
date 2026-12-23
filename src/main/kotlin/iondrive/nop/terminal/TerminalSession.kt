@@ -154,6 +154,15 @@ class TerminalSession private constructor(
     fun mayHoldDraft(now: Long = System.currentTimeMillis()): Boolean =
         draftPending && (now - draftAt < DRAFT_SETTLE_MS || !promptShowsEmpty())
 
+    /**
+     * The user's word that the prompt holds nothing of theirs. [mayHoldDraft] errs towards yes and a
+     * screen it cannot read leaves it there, so without this the only way past it was typing into the
+     * prompt, and messages waited behind an empty prompt for as long as nobody did.
+     */
+    fun forgetDraft() {
+        draftPending = false
+    }
+
     private fun promptShowsEmpty(): Boolean {
         return promptLooksEmpty(screenLines())
     }

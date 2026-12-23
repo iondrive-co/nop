@@ -3,6 +3,8 @@ package iondrive.nop.worker
 import iondrive.nop.LinuxMemoryScope
 import iondrive.nop.Log
 import iondrive.nop.ipc.Restart
+import iondrive.nop.update.CrashRecord
+import iondrive.nop.update.UpdateProbe
 import java.io.BufferedWriter
 import java.nio.file.Path
 import java.util.concurrent.CompletableFuture
@@ -62,6 +64,9 @@ internal object ProjectWorker {
 
     private const val IDLE_MS = 5L * 60 * 1000
     private const val RESTART_BACKOFF_MS = 10_000L
+
+    /** How many times, two seconds apart, a crashed worker's core is looked for. */
+    private const val CRASH_LOOKUPS = 5
     private const val STATUS_TIMEOUT_S = 10L * 60
     private const val INDEX_TIMEOUT_S = 60L * 60
 
@@ -173,6 +178,7 @@ internal object ProjectWorker {
             }
         }
         val code = runCatching { worker.process.waitFor(5, TimeUnit.SECONDS); worker.process.exitValue() }.getOrNull()
+        if (code != null && code > 128 && !worker.closing) logCrash(worker.process.pid(), code)
         synchronized(this) {
             if (running === worker) running = null
             if (!worker.closing) {
@@ -185,6 +191,19 @@ internal object ProjectWorker {
         }
         val gone = Unavailable("project worker exited" + (code?.let { " with status $it" } ?: ""))
         pending.values.forEach { it.completeExceptionally(gone) }
+    }
+
+    /** Logs where a worker crashed, once systemd has written it down, which is a moment after it is gone. */
+    private fun logCrash(pid: Long, status: Int) {
+        val since = System.currentTimeMillis() - 60_000
+        thread(isDaemon = true, name = "project-worker-crash") {
+            val launcher = command()?.firstOrNull()?.let { Path.of(it) } ?: return@thread
+            val crash = (1..CRASH_LOOKUPS).firstNotNullOfOrNull {
+                Thread.sleep(2_000)
+                CrashRecord.find(pid, launcher, since)
+            }
+            Log.warn("project worker (pid $pid) ${UpdateProbe.ended(status)}: ${crash?.describe() ?: "no core dump was recorded"}")
+        }
     }
 
     internal fun closeIfIdle() {

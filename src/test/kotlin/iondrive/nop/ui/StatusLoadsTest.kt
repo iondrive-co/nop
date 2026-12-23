@@ -1,7 +1,9 @@
 package iondrive.nop.ui
 
 import iondrive.nop.git.ChangeKind
+import iondrive.nop.git.FileChange
 import iondrive.nop.git.GitRepo
+import iondrive.nop.git.GitStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -81,6 +83,54 @@ class StatusLoadsTest {
         assertEquals(status1, status2)
         assertEquals(1, status1.changes.size)
         assertEquals("concurrent.txt", status1.changes[0].path)
+    }
+
+    private fun loaded(head: String, vararg paths: String) =
+        StatusLoads.Loaded(GitStatus("main", paths.map { FileChange(it, ChangeKind.MODIFIED) }), head)
+
+    @Test
+    fun `a view with no ticks kept opens with every change ticked`(@TempDir tmp: Path) {
+        val ticks = StatusLoads.ticks(tmp, loaded("h1", "a.kt", "b.kt"), writing = false)
+
+        assertEquals(setOf("a.kt", "b.kt"), ticks.ticked)
+    }
+
+    @Test
+    fun `a returning view opens on the ticks the last one left`(@TempDir tmp: Path) {
+        val paths = setOf("a.kt", "b.kt", "c.kt")
+        StatusLoads.keepTicks(tmp, CommitSelection.loaded(paths).toggle("b.kt").toggle("c.kt"), paths, "h1")
+
+        val ticks = StatusLoads.ticks(tmp, loaded("h1", "a.kt", "b.kt", "c.kt"), writing = false)
+
+        assertEquals(setOf("a.kt"), ticks.ticked)
+        assertEquals(emptySet<String>(), ticks.returned)
+    }
+
+    @Test
+    fun `changes made while the view was away are reconciled into its ticks`(@TempDir tmp: Path) {
+        val paths = setOf("a.kt", "b.kt")
+        StatusLoads.keepTicks(tmp, CommitSelection.loaded(paths).toggle("b.kt"), paths, "h1")
+
+        // Away: an agent stashed a.kt and wrote new.kt, with a commit message half written.
+        val ticks = StatusLoads.ticks(tmp, loaded("h1", "b.kt", "new.kt"), writing = true)
+
+        assertEquals(setOf("new.kt"), ticks.ticked)
+        assertEquals(setOf("new.kt"), ticks.arrived)
+    }
+
+    @Test
+    fun `a commit made while the view was away forgets the files it took`(@TempDir tmp: Path) {
+        val paths = setOf("a.kt", "b.kt")
+        StatusLoads.keepTicks(tmp, CommitSelection.loaded(paths).toggle("b.kt"), paths, "h1")
+
+        val afterCommit = StatusLoads.ticks(tmp, loaded("h2", "b.kt"), writing = false)
+        assertEquals(emptySet<String>(), afterCommit.ticked)
+
+        // a.kt edited again after the commit is a new change, not one coming back.
+        StatusLoads.keepTicks(tmp, afterCommit, setOf("b.kt"), "h2")
+        val edited = StatusLoads.ticks(tmp, loaded("h2", "a.kt", "b.kt"), writing = false)
+        assertEquals(setOf("a.kt"), edited.ticked)
+        assertEquals(emptySet<String>(), edited.returned)
     }
 
     private fun initGitRepo(dir: Path) {

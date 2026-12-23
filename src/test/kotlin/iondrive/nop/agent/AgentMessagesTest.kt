@@ -1,5 +1,8 @@
 package iondrive.nop.agent
 
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.ui.layout.onSizeChanged
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -392,11 +395,123 @@ class AgentMessagesTest {
         onEdt { AgentMessages.pump(now + 500) }
         assertEquals(1, to.inbox.size, "message still held while prompt is landing")
 
-        // After BETWEEN_SUBMITS_MS passes, waitReason is clear and pump delivers it
-        val later = now + AgentMessages.BETWEEN_SUBMITS_MS + 100
+        // Claude starts a turn for what the user sent, so the message waits for that turn too
+        val turnWait = now + AgentMessages.BETWEEN_SUBMITS_MS + 100
+        assertEquals("its current turn has finished", AgentMessages.waitReason(to, turnWait))
+
+        // With no turn seen once the take-up time is over, waitReason is clear and pump delivers it
+        val later = now + AgentMessages.TAKE_UP_MS + 100
         assertEquals(null, AgentMessages.waitReason(to, later))
         onEdt { AgentMessages.pump(later) }
         assertEquals(0, to.inbox.size, "message delivered once user draft and submit have cleared")
+    }
+
+    @Test
+    fun `a Claude tab gets its messages between turns, not queued mid-turn`(
+        @TempDir project: Path,
+        @TempDir config: Path,
+    ) = withConfigRoot(config) {
+        val (from, to) = tabs(project, "sender" to Provider.Anthropic, "recipient" to Provider.Anthropic)
+        onEdt { AgentMessages.setAutoDeliver(project.toFile(), true) }
+        val typed = typedHere()
+        val term = to.run.session
+        term.testStarted = true
+        term.running = true
+        term.deferred = false
+        to.run.startedAt = java.time.Instant.now().minusSeconds(10)
+        val start = System.currentTimeMillis()
+        fun title(text: String, at: Long) {
+            to.run.tracker.onTitle(text, at)
+            to.refreshActivity(to.run.tracker, now = at)
+        }
+        title("◐ Reviewing the incident", start)
+        assertEquals(Activity.Working, to.activity)
+
+        onEdt { AgentMessages.send(from, to.shortId, "first") }.get(15, TimeUnit.SECONDS)
+        onEdt { AgentMessages.send(from, to.shortId, "second") }.get(15, TimeUnit.SECONDS)
+        onEdt { AgentMessages.pump(start + 1) }
+        assertTrue(typed.isEmpty(), "nothing may be typed into a turn in progress")
+        assertEquals("its current turn has finished", AgentMessages.waitReason(to, start + 1))
+
+        title("✳ Reviewing the incident", start + 2)
+        onEdt { AgentMessages.pump(start + 3) }
+        assertEquals(1, typed.size, "the turn's end lets one message in")
+        onEdt { typed.single().second(true) }
+        term.lastSubmitAt = start + 3
+        // Until Claude starts the turn for it, the next one still waits.
+        onEdt { AgentMessages.pump(start + 3 + AgentMessages.BETWEEN_SUBMITS_MS + 100) }
+        assertEquals(1, typed.size, "the second must not land before the first's turn has begun")
+
+        title("◐ Reading the message", start + 4_000)
+        title("✳ Reading the message", start + 9_000)
+        onEdt { AgentMessages.pump(start + 9_001) }
+        assertEquals(2, typed.size)
+    }
+
+    @OptIn(androidx.compose.ui.InternalComposeUiApi::class)
+    @Test
+    fun `a full inbox scrolls and leaves the terminal below it room to type in`(
+        @TempDir project: Path,
+        @TempDir config: Path,
+    ) = withConfigRoot(config) {
+        val (from, to) = tabs(project, "sender" to Provider.Anthropic, "recipient" to Provider.Anthropic)
+        repeat(19) { i ->
+            onEdt { AgentMessages.send(from, to.shortId, "status report $i\n" + "line\n".repeat(12)) }.get(15, TimeUnit.SECONDS)
+        }
+        assertEquals(19, to.inbox.size)
+
+        var terminalHeight = -1
+        val scene = onEdt {
+            androidx.compose.ui.ImageComposeScene(900, 700, androidx.compose.ui.unit.Density(1f)) {
+                org.jetbrains.jewel.intui.standalone.theme.IntUiTheme(isDark = true) {
+                    androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.fillMaxSize()) {
+                        iondrive.nop.ui.AgentInbox(to)
+                        androidx.compose.foundation.layout.Box(
+                            androidx.compose.ui.Modifier.weight(1f).fillMaxWidth()
+                                .onSizeChanged { terminalHeight = it.height },
+                        )
+                    }
+                }
+            }
+        }
+        try {
+            onEdt { scene.render(0L) }
+            assertTrue(terminalHeight >= 700 / 2, "the terminal kept only $terminalHeight of 700 px under 19 messages")
+        } finally {
+            onEdt { scene.close() }
+        }
+    }
+
+    @Test
+    fun `the user can let messages past a draft nop only thinks is there`(
+        @TempDir project: Path,
+        @TempDir config: Path,
+    ) = withConfigRoot(config) {
+        val (from, to) = tabs(project, "sender" to Provider.Anthropic, "recipient" to Provider.Anthropic)
+        AgentMessages.sessions = { listOf(from, to) }
+        onEdt { AgentMessages.setAutoDeliver(project.toFile(), true) }
+        val typed = typedHere()
+        val term = to.run.session
+        term.testStarted = true
+        term.running = true
+        term.deferred = false
+        to.run.startedAt = java.time.Instant.now().minusSeconds(10)
+        // A key nop cannot read the outcome of (an Esc, an arrow), and a screen that does not settle it.
+        term.draftPending = true
+
+        onEdt { AgentMessages.send(from, to.shortId, "first") }.get(15, TimeUnit.SECONDS)
+        onEdt { AgentMessages.send(from, to.shortId, "second") }.get(15, TimeUnit.SECONDS)
+        val now = System.currentTimeMillis()
+        onEdt { AgentMessages.pump(now) }
+        assertEquals(2, to.inbox.size)
+        assertTrue(AgentMessages.heldForDraft(to, now))
+        assertTrue(typed.isEmpty())
+
+        onEdt { AgentMessages.deliverPastDraft(to, to.inbox.first()) }
+        assertFalse(term.draftPending)
+        assertFalse(AgentMessages.heldForDraft(to, now))
+        onEdt { AgentMessages.pump(now) }
+        assertEquals(listOf("first"), typed.map { it.first.substringAfterLast("\n").trim() })
     }
 
     @Test

@@ -49,12 +49,24 @@ internal fun updateStatusLine(
         "${status.version} is ready, and starts when nop restarts."
     } else if (status.atRestart) {
         "${status.version} is ready, and starts when nop restarts. The agents and terminals keep running through it."
+    } else if (status.launcherDeath != null) {
+        "${status.version} is ready. Its launcher died when it was last started, before any of nop ran " +
+            "(${status.launcherDeath}), so it is tried again the next time nop is started, not at a restart."
     } else {
         "${status.version} is ready. It cannot take over running terminals, so it starts the next time nop is started, " +
             "not at a restart."
     }
     is SelfUpdate.Status.Failed -> "The last check failed: ${status.reason}."
 }
+
+/** That an update did not start, why, and whether nop starts it again. */
+internal fun rolledBackLine(back: SelfUpdate.RolledBack): String =
+    "${back.version} was installed and did not start, so this is the version before it. Why: ${back.reason}. " +
+        if (back.retried) {
+            "That is the launcher and not ${back.version} itself, so nop tries it again the next time it is started."
+        } else {
+            "nop does not try ${back.version} again."
+        }
 
 /**
  * The running build's version, small, beside the windows button: which nop this is, for anyone
@@ -122,9 +134,7 @@ internal fun UpdateBadge(onRestart: () -> Unit, onDetails: () -> Unit, height: D
 internal fun UpdateDialog(onRestart: (() -> Unit)?, onClose: () -> Unit) {
     val status = SelfUpdate.status
     DialogFrame(title = "nop ${SelfUpdate.label}", onClose = onClose, size = DpSize(440.dp, Dp.Unspecified)) {
-        SelfUpdate.rolledBack?.let { version ->
-            Text("$version was installed and did not start, so this is the version before it. nop does not try $version again.", color = ChangeColors.MODIFIED)
-        }
+        SelfUpdate.rolledBack?.let { Text(rolledBackLine(it), color = ChangeColors.MODIFIED) }
         Text(updateStatusLine(status))
         SelfUpdate.installProblem?.let { problem -> Text("$problem.", color = ChangeColors.MODIFIED) }
         if (status is SelfUpdate.Status.Off && SelfUpdate.canSwitch) {

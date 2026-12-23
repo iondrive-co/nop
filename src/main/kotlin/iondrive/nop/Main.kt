@@ -72,6 +72,7 @@ import iondrive.nop.ui.TerminalStore
 import iondrive.nop.browser.SlackBrowsers
 import iondrive.nop.ui.SlackWindows
 import iondrive.nop.ui.SlackFloatingWindows
+import iondrive.nop.ui.ThemeFonts
 import iondrive.nop.ui.UiStallWatchdog
 import iondrive.nop.ui.projectAgentNews
 import iondrive.nop.ui.WindowPickerPanel
@@ -88,9 +89,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.withContext
 import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.intui.standalone.theme.IntUiTheme
-import org.jetbrains.jewel.intui.standalone.theme.darkThemeDefinition
 import org.jetbrains.jewel.intui.standalone.theme.default
-import org.jetbrains.jewel.intui.standalone.theme.lightThemeDefinition
 import org.jetbrains.jewel.ui.ComponentStyling
 import org.jetbrains.jewel.ui.component.styling.LocalMenuStyle
 import java.awt.Frame
@@ -166,6 +165,8 @@ fun main(args: Array<String>) {
     // First thing, before any UI: route uncaught throwables to ~/.config/nop/nop.log. Without this
     // a crash on the AWT thread takes the window down and leaves no trace anywhere findable.
     Log.install(args)
+    // An update being started for the first time has got past its launcher: see [SelfUpdate.noteStarted].
+    SelfUpdate.noteStarted()
     // An OutOfMemoryError can land in any thread and leave it broken; the heap watcher restarts nop
     // in place instead, once the windows exist to hand over (see HeapRecovery.restart below).
     Log.onThrowable = HeapRecovery::outOfMemory
@@ -405,14 +406,17 @@ fun main(args: Array<String>) {
          * and let `main` replace this process with the build on disk — see [RestartInPlace]. The
          * windows are written down first, as [closeWindow] does before quitting: the save that follows
          * every change runs on the composition, which exiting takes down.
+         *
+         * [recovery] is nop restarting itself because something went wrong, which never moves to an
+         * update: see [RestartInPlace.startedBy].
          */
-        fun restartNow() {
+        fun restartNow(recovery: Boolean = false) {
             restartAsker = null
             restartByUser = false
-            val launcher = restartInto ?: Restart.launcher() ?: return
+            val launcher = restartInto.takeUnless { recovery } ?: Restart.launcher() ?: return
             restartInto = null
             Settings.saveWorkspaces(workspaces.toList())
-            RestartInPlace.prepare(launcher)
+            RestartInPlace.prepare(launcher, recovery)
             exitApplication()
         }
 
@@ -572,7 +576,7 @@ fun main(args: Array<String>) {
                 if (Restart.launcher() == null || !Handover.supported || RestartInPlace.runsThatStop().isNotEmpty()) return@restart false
                 restartingToRecover = true
                 LaunchJournal.recovering()
-                SwingUtilities.invokeLater { restartNow() }
+                SwingUtilities.invokeLater { restartNow(recovery = true) }
                 true
             }
             // A full heap is no window's fault: no recovery is recorded, so nothing is held back at
@@ -584,7 +588,7 @@ fun main(args: Array<String>) {
                     if (Restart.launcher() == null || !Handover.supported || RestartInPlace.runsThatStop().isNotEmpty()) {
                         false
                     } else {
-                        restartNow()
+                        restartNow(recovery = true)
                         true
                     }
                 }
@@ -1040,7 +1044,7 @@ private fun ApplicationScope.WorkspaceWindow(
             }
         }
         IntUiTheme(
-            theme = if (darkMode) JewelTheme.darkThemeDefinition() else JewelTheme.lightThemeDefinition(),
+            theme = ThemeFonts.theme(darkMode),
             styling = ComponentStyling.default().provide(LocalMenuStyle provides nopMenuStyle(darkMode)),
         ) {
             // nop's own text-field context menu, in place of Jewel's icon-carrying one — see

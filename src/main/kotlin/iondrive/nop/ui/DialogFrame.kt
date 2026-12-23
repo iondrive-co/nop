@@ -35,9 +35,7 @@ import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.rememberDialogState
 import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.intui.standalone.theme.IntUiTheme
-import org.jetbrains.jewel.intui.standalone.theme.darkThemeDefinition
 import org.jetbrains.jewel.intui.standalone.theme.default
-import org.jetbrains.jewel.intui.standalone.theme.lightThemeDefinition
 import org.jetbrains.jewel.ui.ComponentStyling
 import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
@@ -153,7 +151,7 @@ fun DialogFrame(
         // upstream change away from opening unstyled. Cheap insurance for something the user cannot
         // work around from inside.
         IntUiTheme(
-            theme = if (isDark) JewelTheme.darkThemeDefinition() else JewelTheme.lightThemeDefinition(),
+            theme = ThemeFonts.theme(isDark),
             styling = ComponentStyling.default(),
         ) {
             // nop's own text-field context menu, the same one the main window provides — see
