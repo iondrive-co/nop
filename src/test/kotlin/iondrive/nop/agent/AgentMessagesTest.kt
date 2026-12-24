@@ -395,57 +395,71 @@ class AgentMessagesTest {
         onEdt { AgentMessages.pump(now + 500) }
         assertEquals(1, to.inbox.size, "message still held while prompt is landing")
 
-        // Claude starts a turn for what the user sent, so the message waits for that turn too
-        val turnWait = now + AgentMessages.BETWEEN_SUBMITS_MS + 100
-        assertEquals("its current turn has finished", AgentMessages.waitReason(to, turnWait))
-
-        // With no turn seen once the take-up time is over, waitReason is clear and pump delivers it
-        val later = now + AgentMessages.TAKE_UP_MS + 100
+        val later = now + AgentMessages.BETWEEN_SUBMITS_MS + 100
         assertEquals(null, AgentMessages.waitReason(to, later))
         onEdt { AgentMessages.pump(later) }
         assertEquals(0, to.inbox.size, "message delivered once user draft and submit have cleared")
     }
 
     @Test
-    fun `a Claude tab gets its messages between turns, not queued mid-turn`(
+    fun `a Claude tab gets its messages mid-turn, once the user has not typed for 30 seconds`(
         @TempDir project: Path,
         @TempDir config: Path,
     ) = withConfigRoot(config) {
         val (from, to) = tabs(project, "sender" to Provider.Anthropic, "recipient" to Provider.Anthropic)
         onEdt { AgentMessages.setAutoDeliver(project.toFile(), true) }
         val typed = typedHere()
+        running(to)
         val term = to.run.session
-        term.testStarted = true
-        term.running = true
-        term.deferred = false
-        to.run.startedAt = java.time.Instant.now().minusSeconds(10)
         val start = System.currentTimeMillis()
-        fun title(text: String, at: Long) {
-            to.run.tracker.onTitle(text, at)
-            to.refreshActivity(to.run.tracker, now = at)
-        }
-        title("◐ Reviewing the incident", start)
+        to.run.tracker.onTitle("◐ Reviewing the incident", start)
+        to.refreshActivity(to.run.tracker, now = start)
         assertEquals(Activity.Working, to.activity)
 
-        onEdt { AgentMessages.send(from, to.shortId, "first") }.get(15, TimeUnit.SECONDS)
+        term.lastTypedAt = start
+        val sent = onEdt { AgentMessages.send(from, to.shortId, "first") }.get(15, TimeUnit.SECONDS)
         onEdt { AgentMessages.send(from, to.shortId, "second") }.get(15, TimeUnit.SECONDS)
-        onEdt { AgentMessages.pump(start + 1) }
-        assertTrue(typed.isEmpty(), "nothing may be typed into a turn in progress")
-        assertEquals("its current turn has finished", AgentMessages.waitReason(to, start + 1))
+        assertTrue("once 30 seconds have passed without typing in its prompt." in sent.text, sent.text)
+        onEdt { AgentMessages.pump(start + AgentMessages.TYPING_PAUSE_MS) }
+        assertTrue(typed.isEmpty(), "nothing may be typed while the user may still be typing")
 
-        title("✳ Reviewing the incident", start + 2)
-        onEdt { AgentMessages.pump(start + 3) }
-        assertEquals(1, typed.size, "the turn's end lets one message in")
+        // Another key starts the wait again.
+        term.lastTypedAt = start + 20_000
+        onEdt { AgentMessages.pump(start + AgentMessages.TYPING_PAUSE_MS + 1) }
+        assertTrue(typed.isEmpty(), "the 30 seconds run from the last key")
+
+        val quiet = start + 20_000 + AgentMessages.TYPING_PAUSE_MS + 1
+        onEdt { AgentMessages.pump(quiet) }
+        assertEquals(1, typed.size, "the turn still running does not hold it back")
         onEdt { typed.single().second(true) }
-        term.lastSubmitAt = start + 3
-        // Until Claude starts the turn for it, the next one still waits.
-        onEdt { AgentMessages.pump(start + 3 + AgentMessages.BETWEEN_SUBMITS_MS + 100) }
-        assertEquals(1, typed.size, "the second must not land before the first's turn has begun")
+        onEdt { AgentMessages.pump(quiet + AgentMessages.BETWEEN_SUBMITS_MS + 100) }
+        assertEquals(listOf("first", "second"), typed.map { it.first.substringAfterLast("\n").trim() })
+        assertEquals(Activity.Working, to.activity)
+    }
 
-        title("◐ Reading the message", start + 4_000)
-        title("✳ Reading the message", start + 9_000)
-        onEdt { AgentMessages.pump(start + 9_001) }
-        assertEquals(2, typed.size)
+    @Test
+    fun `a message whose way in was blocked by a draft goes back to the inbox`(
+        @TempDir project: Path,
+        @TempDir config: Path,
+    ) = withConfigRoot(config) {
+        val (from, to) = tabs(project, "sender" to Provider.Anthropic, "recipient" to Provider.Anthropic)
+        onEdt { AgentMessages.setAutoDeliver(project.toFile(), true) }
+        val typed = typedHere()
+        running(to)
+        val sent = onEdt { AgentMessages.send(from, to.shortId, "keep me") }.get(15, TimeUnit.SECONDS)
+        onEdt { AgentMessages.pump(System.currentTimeMillis()) }
+        assertEquals(1, typed.size)
+
+        // What submitAroundDraft leaves behind when the draft would not go: nothing typed, draft in place.
+        onEdt {
+            to.run.session.draftPending = true
+            to.run.session.draftStayed = true
+            typed.single().second(false)
+        }
+        assertEquals(1, to.inbox.size, "it was never typed, so it must not be lost")
+        val status = onEdt { AgentMessages.status(from, idOf(sent)) }.text
+        assertTrue("waiting: " in status && "the draft in its prompt is sent or cleared" in status, status)
+        assertTrue(AgentMessages.heldForDraft(to, System.currentTimeMillis() + 60_000))
     }
 
     @OptIn(androidx.compose.ui.InternalComposeUiApi::class)

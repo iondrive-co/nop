@@ -51,6 +51,15 @@ class PromptScreenTest {
     private fun empty(output: String) = TerminalSession.promptLooksEmpty(screen(output))
 
     @Test
+    fun `a draft can be set aside only from a prompt that shows it`() {
+        fun shows(output: String) = TerminalSession.draftVisible(screen(output))
+        assertTrue(shows("$rule\n❯ half a thought\n$rule\n"))
+        assertFalse(shows("$rule\n❯ \n$rule\n"), "nothing there: the stash key would bring an older draft back")
+        assertFalse(shows("Pick one\n❯ 1. Yes\n  2. No\n"), "a menu is not the prompt")
+        assertFalse(shows("Loading\n"), "no prompt to read")
+    }
+
+    @Test
     fun `Claude's prompt is empty under its dim placeholder and not with text typed`() {
         val conversation = "\u001b[39m❯ fix the tests\n\n● Done.\n\n"
         assertTrue(empty("$conversation$rule\n\u001b[39m❯ \u001b[2mTry \"how do I log an error?\"\n\u001b[22m$rule\n  ? for shortcuts"))

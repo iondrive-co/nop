@@ -41,7 +41,10 @@ import javax.swing.Timer
  * Delivered, a message carries its sender and how to answer ([envelope]). Codex takes it over its
  * private control socket, independently of its composer and dialogs. Other CLIs take a paste and
  * Enter once their prompts can accept it. Its text is cleaned when held ([clean]), so no byte can
- * act as a key. A terminal delivery waits while the user has a draft or a question to answer.
+ * act as a key. A terminal delivery waits until the user has not typed in that tab for
+ * [TYPING_PAUSE_MS], and while there is a question to answer; whether the agent is mid-turn makes no
+ * difference. A draft the user left in Claude Code's prompt is set aside and put back; in any other
+ * prompt, or one nop cannot read, the message waits for it.
  *
  * Every message has an id, and its sender is told where it has got to ([Status]): held for the user,
  * waiting and on what, being typed in, sent with Enter, or discarded. The answer to a send says so
@@ -462,12 +465,15 @@ object AgentMessages {
                 Status(held.id, Status.State.Submitted, if (s.usesControlDelivery) "accepted by $to's local control socket at ${clock(at)}"
                     else "typed into $to's prompt and sent with Enter at ${clock(at)}")
             } else {
-                if (s.run !== receivingRun || s.switching || (!s.ended && s.account.provider == Provider.OpenAI)) {
+                val draftStayed = !s.ended && s.run.session.draftStayed
+                if (draftStayed) Log.warn("agent message ${held.id} to ${s.shortId}: the draft in its prompt could not be set aside, so it waits")
+                if (s.run !== receivingRun || s.switching || draftStayed || (!s.ended && s.account.provider == Provider.OpenAI)) {
                     held.retryAt = at + 3_000
                     s.inbox.add(0, held)
                     startPump()
                     Status(held.id, Status.State.Waiting,
                         if (s.run !== receivingRun || s.switching) "queued for the replacement agent after the switch"
+                        else if (draftStayed) "in $to's inbox; it goes in once $DRAFT_WAIT"
                         else "retrying delivery to $to's local control socket")
                 } else {
                     Log.warn("agent message ${held.id} from ${held.fromId} to ${s.shortId}: its CLI stopped before the Enter that sends it")
@@ -504,16 +510,14 @@ object AgentMessages {
                 else -> null
             }
             s.activity == Activity.Asking -> "the question it is asking has been answered"
-            // Claude Code queues a prompt typed in mid-turn and reads it only once the turn ends, which
-            // in a long turn can be hours. Meanwhile each redraw of its queue copies the whole list into
-            // the scrollback, so the messages look delivered many times over. Held here instead, they
-            // wait where the user can see them and go in between turns, each after the last has begun.
-            s.account.provider == Provider.Anthropic && s.activity == Activity.Working -> TURN_WAIT
             terminal.submitting -> "nop has finished typing another message into it"
-            terminal.mayHoldDraft(now) -> DRAFT_WAIT
+            // The user's rule: messages go in as soon as they have stopped typing, mid-turn or not.
+            // Holding them for the end of the turn left them unread for hours in a long one, while
+            // Claude Code normally reads a prompt queued mid-turn within seconds.
+            now - terminal.lastTypedAt <= TYPING_PAUSE_MS -> TYPING_WAIT
+            terminal.mayHoldDraft(now) &&
+                !(s.account.provider == Provider.Anthropic && terminal.canSetDraftAside()) -> DRAFT_WAIT
             terminal.lastSubmitAt > 0L && now - terminal.lastSubmitAt < BETWEEN_SUBMITS_MS -> "the prompt has finished sending"
-            s.account.provider == Provider.Anthropic && terminal.lastSubmitAt > 0L &&
-                s.activitySince < terminal.lastSubmitAt && now - terminal.lastSubmitAt < TAKE_UP_MS -> TURN_WAIT
             else -> null
         }
     }
@@ -668,10 +672,10 @@ object AgentMessages {
     internal const val BETWEEN_SUBMITS_MS = 1500L
     private const val BOOT_MS = 5000L
     private const val DRAFT_WAIT = "the draft in its prompt is sent or cleared"
-    private const val TURN_WAIT = "its current turn has finished"
+    private const val TYPING_WAIT = "30 seconds have passed without typing in its prompt"
 
-    /** How long a prompt just submitted to Claude Code may take to start its turn, before nop stops waiting to see it. */
-    internal const val TAKE_UP_MS = 20_000L
+    /** How long the user must have left a tab's keyboard alone before a message is typed into it. */
+    internal const val TYPING_PAUSE_MS = 30_000L
     private const val MAX_CHARS = 32_000
     private const val MAX_HELD = 20
     private const val MIN_ID_PREFIX = 4

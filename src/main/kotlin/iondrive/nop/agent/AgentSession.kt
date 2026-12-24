@@ -1405,7 +1405,8 @@ class AgentSession(
         }
         val conversation = current.nativeSessionId
         if (current.account.provider != Provider.OpenAI) {
-            current.session.submit(text, entered)
+            if (current.account.provider == Provider.Anthropic) current.session.submitAroundDraft(text, entered)
+            else current.session.submit(text, entered)
             return
         }
         if (!usesControlDelivery) {

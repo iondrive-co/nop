@@ -1,8 +1,11 @@
 package iondrive.nop.terminal
 
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Path
 
 /**
  * Whether a prompt may be holding something the user has not sent, read off what goes to the
@@ -45,5 +48,18 @@ class DraftTrackingTest {
         assertFalse(after(false, "started typing\u0015"), "Ctrl-U at the end leaves no draft")
         assertTrue(after(false, "started\u0003new draft"), "typing after Ctrl-C starts a new draft")
         assertTrue(after(false, "started\u0015new draft"), "typing after Ctrl-U starts a new draft")
+    }
+
+    @Test
+    fun `only the user's own keys count as typing`(@TempDir dir: Path) {
+        val terminal = TerminalSession.shell(dir.toFile())
+        terminal.noteInput("\u001b[12;40R".toByteArray())
+        terminal.noteInput("\r".toByteArray(), automated = true)
+        assertEquals(0L, terminal.lastTypedAt, "the terminal's replies and nop's own Enter are not the user")
+        terminal.draftStayed = true
+        val before = System.currentTimeMillis()
+        terminal.noteInput("a".toByteArray())
+        assertTrue(terminal.lastTypedAt >= before)
+        assertFalse(terminal.draftStayed, "a changed draft is worth trying to set aside again")
     }
 }

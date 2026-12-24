@@ -161,7 +161,23 @@ class TerminalSession private constructor(
      */
     fun forgetDraft() {
         draftPending = false
+        draftStayed = false
     }
+
+    /** When the user last pressed a key here (or pasted, or dropped something in); nop's own typing does not count. */
+    @Volatile
+    var lastTypedAt: Long = 0L
+        internal set
+
+    /**
+     * Whether [submitAroundDraft] pressed Claude Code's stash key and the draft did not go. Nothing is
+     * tried again until the user next types, or says the prompt is empty ([forgetDraft]).
+     */
+    @Volatile
+    internal var draftStayed: Boolean = false
+
+    /** Whether [submitAroundDraft] can get past the user's draft: the screen shows it, in the prompt itself. */
+    internal fun canSetDraftAside(): Boolean = !draftStayed && draftVisible(screenLines())
 
     private fun promptShowsEmpty(): Boolean {
         return promptLooksEmpty(screenLines())
@@ -557,6 +573,41 @@ class TerminalSession private constructor(
         }
     }
 
+    /**
+     * [submit] for Claude Code, whatever the user has left unsent in its prompt. Its stash key
+     * (Ctrl+S) sets the draft aside, [text] goes in alone, and Claude Code puts the draft back itself
+     * once that is sent, mid-turn or not. Nothing is typed until the screen shows the prompt empty: if
+     * it never does, [onEntered] is told false with [draftStayed] set, and the draft is as it was.
+     *
+     * Keys pressed meanwhile are kept back as they are for a paste, and follow the message in.
+     */
+    internal fun submitAroundDraft(text: String, onEntered: (Boolean) -> Unit) {
+        if (!mayHoldDraft()) { submit(text, onEntered); return }
+        submitting = true
+        synchronized(keysAfterPaste) { pasting = true }
+        write(STASH_DRAFT)
+        submitOnceStashed(text, onEntered, 1)
+    }
+
+    private fun submitOnceStashed(text: String, onEntered: (Boolean) -> Unit, attempt: Int) {
+        javax.swing.Timer(STASH_POLL_MS) {
+            when {
+                running && promptShowsEmpty() -> submitText(text, false) { entered ->
+                    draftPending = true
+                    draftAt = System.currentTimeMillis()
+                    onEntered(entered)
+                }
+                running && attempt < STASH_POLLS -> submitOnceStashed(text, onEntered, attempt + 1)
+                else -> {
+                    draftStayed = running
+                    submitting = false
+                    finishPaste()
+                    onEntered(false)
+                }
+            }
+        }.apply { isRepeats = false; start() }
+    }
+
     /** Boots a fresh Codex thread through its composer; established threads use the control socket. */
     internal fun submitToComposer(text: String, onEntered: (Boolean) -> Unit, attempt: Int = 0) {
         if (attempt == 0) submitting = true
@@ -780,6 +831,10 @@ class TerminalSession private constructor(
     /** Records input from both JediTerm and [sendText], with submission only for an Enter key. */
     internal fun noteInput(bytes: ByteArray, automated: Boolean = false) {
         noteDraft(bytes)
+        if (!automated && bytes.isNotEmpty() && !isTerminalReport(bytes)) {
+            lastTypedAt = System.currentTimeMillis()
+            draftStayed = false
+        }
         // Enter arrives as its own carriage return. A paste may contain line breaks too, but
         // those are part of the draft, as is the line feed Shift+Enter inserts.
         if (!automated && bytes.size == 1 && (bytes[0] == '\r'.code.toByte() || bytes[0].toInt() in 49..57)) {
@@ -912,6 +967,10 @@ class TerminalSession private constructor(
             return first in PROMPT_ENDS
         }
 
+        /** Whether [lines] show the prompt with typed text in it, rather than an empty one, a menu or no prompt at all. */
+        internal fun draftVisible(lines: List<ScreenLine>): Boolean =
+            composerVisible(lines.map { it.text }) && !promptLooksEmpty(lines)
+
         internal fun modelPickerVisible(lines: List<String>): Boolean = lines.any {
             it.trim().startsWith("Select model", ignoreCase = true) ||
                 it.trim().startsWith("Select reasoning", ignoreCase = true)
@@ -945,6 +1004,11 @@ class TerminalSession private constructor(
 
         /** How long a key has to draw before [mayHoldDraft] believes the screen over it. */
         internal const val DRAFT_SETTLE_MS = 1000L
+
+        /** Ctrl+S, which Claude Code binds to stashing the prompt (`chat:stash`), and how long it gets to do it. */
+        private const val STASH_DRAFT = "\u0013"
+        private const val STASH_POLL_MS = 100
+        private const val STASH_POLLS = 15
 
         /**
          * Whether [bytes] are JediTerm replying to something the program asked it — the cursor's
