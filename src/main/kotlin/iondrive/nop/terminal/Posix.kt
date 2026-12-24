@@ -38,6 +38,7 @@ internal object Posix {
         fun getrlimit(resource: Int, limit: Pointer): Int
         fun setrlimit(resource: Int, limit: Pointer): Int
         fun renamex_np(from: String, to: String, flags: Int): Int
+        fun syscall(number: NativeLong, vararg arg: Any?): NativeLong
     }
 
     private val c: C by lazy { Native.load("c", C::class.java) }
@@ -88,6 +89,13 @@ internal object Posix {
         if (c.getrlimit(RLIMIT_CORE, limit) != 0) return false
         limit.setLong(0, 1)
         return c.setrlimit(RLIMIT_CORE, limit) == 0
+    }
+
+    /** Which version of Landlock, by which a program gives up access for good, the kernel has. 0 for none. */
+    fun landlockVersion(): Int {
+        if (MAC) return 0
+        // landlock_create_ruleset, asked for its version. The number is the same on every architecture.
+        return runCatching { c.syscall(NativeLong(444), null, NativeLong(0), 1).toInt() }.getOrDefault(0).coerceAtLeast(0)
     }
 
     fun read(fd: Int, buf: ByteArray, len: Int): Long = c.read(fd, buf, len.toLong())

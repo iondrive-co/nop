@@ -15,12 +15,15 @@ import java.net.UnixDomainSocketAddress
 import java.nio.ByteBuffer
 import java.nio.channels.ServerSocketChannel
 import java.nio.channels.SocketChannel
+import java.nio.charset.CharacterCodingException
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.PosixFilePermissions
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
@@ -33,6 +36,9 @@ import kotlin.concurrent.thread
  * working while the tab is open, and deleting the folder is what ends it. The sandbox is what makes
  * that hold for the commands the agent runs, which no setting of the CLI's governs: the disk is
  * mounted read-only, and `/tmp` is memory that goes with the process.
+ *
+ * The way to leave something behind is to ask: a command in the sandbox hands nop a file, and nop
+ * writes it if the user agrees. See [SaveRequests].
  *
  * The session has no network of its own. The way out is a socket in the folder: nop listens on it and
  * decides where each connection goes ([Exit]), and [INSIDE], the first thing to run in the sandbox,
@@ -54,6 +60,12 @@ class PrivateRun private constructor(val dir: Path) : AutoCloseable {
     /** For images dropped on or snipped into the tab, where the CLI can see them and they go when it does. */
     val images: Path = dir.resolve("images")
     private val socket: Path = dir.resolve("model.sock")
+
+    /** What its agent has asked to have saved. */
+    val saves = SaveRequests()
+    private val saveSocket: Path = dir.resolve("save.sock")
+    private val saveCommand: Path = dir.resolve("nop-save")
+    private var saveListener: ServerSocketChannel? = null
 
     /** One for each account the session has run on, by name: two of one provider keep the same files. */
     private val homes = ConcurrentHashMap<String, Path>()
@@ -111,6 +123,7 @@ class PrivateRun private constructor(val dir: Path) : AutoCloseable {
             listen(Exit.Hosts(server?.let { setOf("${it.host}:${if (it.port > 0) it.port else 443}") } ?: hosts(account.provider)))
             PROXY_ENV.associateWith { inside } + mapOf("NO_PROXY" to "localhost,127.0.0.1", "no_proxy" to "localhost,127.0.0.1")
         }
+        listenForSaves()
         val programs = listOfNotNull(Path.of(command.argv.first()), CliTools.locate(account.provider))
         return command.copy(
             argv = sandbox(projectDir.toPath().toAbsolutePath(), programs, account(account).homePath) +
@@ -134,6 +147,9 @@ class PrivateRun private constructor(val dir: Path) : AutoCloseable {
         }
         addAll(listOf("--proc", "/proc", "--dev", "/dev"))
         for (path in listOf("/tmp", "/var", "/run")) addAll(listOf("--tmpfs", path))
+        addAll(listOf("--dir", "/var/tmp"))
+        // By a short name that is the same in every session, since the agent is told it in every one.
+        addAll(listOf("--ro-bind", saveCommand.toString(), SAVE, "--bind", saveSocket.toString(), "$SAVE.sock"))
         val files = listOf(Path.of(System.getProperty("user.home")), project)
         for (path in files.distinct()) addAll(listOf("--ro-bind", path.toString(), path.toString()))
         // A CLI installed somewhere else again, under the name it is run by and where that leads.
@@ -169,6 +185,60 @@ class PrivateRun private constructor(val dir: Path) : AutoCloseable {
 
     /** Told of each host the sandbox was refused. Only for tests: the name may say what the session is about. */
     internal var onRefused: (String) -> Unit = {}
+
+    /** Puts what `nop-save` sends to the user, for as long as the session lasts: a request can outlive the run it came from. */
+    @Synchronized
+    private fun listenForSaves() {
+        if (saveListener != null) return
+        Files.write(OwnerOnly.file(saveCommand), javaClass.getResourceAsStream("/agent/nop-save.py")!!.use { it.readBytes() })
+        Files.setPosixFilePermissions(saveCommand, PosixFilePermissions.fromString("rwx------"))
+        val opened = ServerSocketChannel.open(StandardProtocolFamily.UNIX).bind(UnixDomainSocketAddress.of(saveSocket))
+        saveListener = opened
+        // Each holds a file in nop's memory while it waits.
+        val places = Semaphore(SaveRequests.MAX_WAITING)
+        thread(isDaemon = true, name = "private-save") {
+            while (true) {
+                val client = try { opened.accept() } catch (_: IOException) { break }
+                thread(isDaemon = true, name = "private-save-request") {
+                    places.acquireUninterruptibly()
+                    try {
+                        client.use {
+                            val answer = answerSave(it)
+                            it.say((if (answer.saved) "0" else "1") + answer.text)
+                        }
+                    } catch (_: IOException) {
+                        // Whoever asked has gone. The request is still the user's to answer.
+                    } finally {
+                        places.release()
+                    }
+                }
+            }
+        }
+    }
+
+    /** A request is the destination, a zero byte, and what to put there. */
+    private fun answerSave(client: SocketChannel): SaveRequests.Answer {
+        val limit = MAX_PATH + 1 + SaveRequests.MAX_BYTES
+        val sent = java.io.ByteArrayOutputStream()
+        val buffer = ByteBuffer.allocate(64 * 1024)
+        // Read to the end even when it is too much, so that whoever sent it gets to the answer.
+        while (client.read(buffer.clear()) >= 0) {
+            if (sent.size() <= limit) sent.write(buffer.array(), 0, buffer.position())
+        }
+        val bytes = sent.toByteArray()
+        val end = bytes.indexOf(0)
+        if (end !in 1..MAX_PATH) return SaveRequests.Answer(false, "No destination was given.")
+        val content = bytes.copyOfRange(end + 1, bytes.size)
+        if (content.size > SaveRequests.MAX_BYTES) {
+            return SaveRequests.Answer(false, "The file is over ${SaveRequests.MAX_BYTES / 1024 / 1024} MB, too large to show the user.")
+        }
+        val path = try {
+            Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes, 0, end)).toString()
+        } catch (_: CharacterCodingException) {
+            return SaveRequests.Answer(false, "The destination's name is not UTF-8 text.")
+        }
+        return saves.ask(path, content)
+    }
 
     /** Passes connections made to [socket] on to [exit]. Replaces whatever an earlier run in this tab had. */
     private fun listen(exit: Exit) {
@@ -225,7 +295,7 @@ class PrivateRun private constructor(val dir: Path) : AutoCloseable {
     }
 
     private fun SocketChannel.say(text: String) {
-        val bytes = ByteBuffer.wrap(text.toByteArray(Charsets.US_ASCII))
+        val bytes = ByteBuffer.wrap(text.toByteArray())
         while (bytes.hasRemaining()) write(bytes)
     }
 
@@ -251,6 +321,8 @@ class PrivateRun private constructor(val dir: Path) : AutoCloseable {
     /** Deletes everything the session had. The CLI must have been stopped first. */
     override fun close() {
         stopListening()
+        runCatching { saveListener?.close() }
+        saves.close()
         closed = true
         // The CLI may have renewed its sign-in on the way out.
         signIns.values.forEach(SignIn::sync)
@@ -268,6 +340,15 @@ class PrivateRun private constructor(val dir: Path) : AutoCloseable {
         private const val BASE_URL = "ANTHROPIC_BASE_URL"
         private const val INSIDE_PORT = 8000
         private const val MAX_REQUEST = 8 * 1024
+
+        /** Linux's own limit on the length of a path. */
+        private const val MAX_PATH = 4096
+
+        /** What the agent runs to have a file saved. */
+        private const val SAVE = "/run/nop-save"
+
+        /** The first version of the kernel's Landlock that can say which sockets a program may connect to. */
+        internal const val LANDLOCK_SOCKETS = 9
         private const val SIGN_IN_CHECK_MS = 500L
         private val PROXY_ENV = listOf("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")
 
@@ -298,13 +379,43 @@ class PrivateRun private constructor(val dir: Path) : AutoCloseable {
          * It exits when the CLI does, and takes with it every command the agent left running in the
          * background, which could otherwise go on holding the conversation with no tab to stop it from.
          *
+         * Before any of that it gives up reaching what is on the disk but is not a file. Mounted read-only,
+         * a named pipe can still be written to and a socket connected to, and the program at the other
+         * end is outside the sandbox: an open SSH connection would run commands for it. Landlock is what
+         * closes those, for itself and everything it starts, and where it fails the CLI is not started.
+         * A socket the session made itself stays open to it. See [gap] for a kernel that has only some of this.
+         *
          * A core size limit of 1 rather than 0: the kernel hands a crash to a handler such as
          * systemd-coredump whatever the limit is, except at 1, which it takes to mean "not this one".
          */
         private val INSIDE = """
-            import os, resource, signal, socket, sys, threading
+            import ctypes, os, resource, signal, socket, struct, sys, threading
             path, port, command = sys.argv[1], int(sys.argv[2]), sys.argv[3:]
             resource.setrlimit(resource.RLIMIT_CORE, (1, 1))
+            libc = ctypes.CDLL(None, use_errno=True)
+            libc.syscall.restype = ctypes.c_long
+            def landlock(call, *rest):
+                result = libc.syscall(ctypes.c_long(444 + call), *rest)
+                if result < 0:
+                    sys.exit("The private session could not be closed off: " + os.strerror(ctypes.get_errno()))
+                return result
+            version = libc.syscall(ctypes.c_long(444), None, ctypes.c_size_t(0), 1)
+            if version > 0:
+                write, connect = 1 << 1, 1 << 16
+                handled = write | (connect if version >= 9 else 0)
+                rules = landlock(0, struct.pack("=Q", handled), ctypes.c_size_t(8), 0)
+                def allow(place, what):
+                    if what & handled:
+                        landlock(1, ctypes.c_int(rules), 1, struct.pack("=Qi", what & handled, place), 0)
+                # Only nop's own sockets, since the project can be in any of the folders after them.
+                for place in (path, "/run/nop-save.sock"):
+                    allow(os.open(place, os.O_PATH), connect)
+                for place in (os.path.dirname(path), "/tmp", "/var/tmp", "/run", "/dev", "/proc"):
+                    allow(os.open(place, os.O_PATH), write)
+                # The terminal it was started in is outside, and may be opened again by name.
+                if os.isatty(0):
+                    allow(0, write)
+                landlock(2, ctypes.c_int(rules), 0)
             listener = socket.socket()
             listener.bind(("127.0.0.1", port))
             listener.listen(64)
@@ -348,10 +459,10 @@ class PrivateRun private constructor(val dir: Path) : AutoCloseable {
 
         /** What a private session's agent is told, in place of where the shared memory is. */
         const val INSTRUCTIONS: String =
-            "This is a private session. The disk is read-only, including the project: you can read files but not " +
-                "change them. Only /tmp and your home folder can be written to; both are in memory and are deleted " +
-                "when the session ends. Commands have no internet access, and web search is not to be used. If asked to save or change a file, say that a " +
-                "private session cannot, and show the content in your reply instead."
+            "This is a private session. The disk is read-only, including the project. Only /tmp and your home folder " +
+                "can be written to, and both are deleted when the session ends. Commands have no internet access, and " +
+                "web search is not to be used. When asked to save or change a file, write its whole new version in /tmp " +
+                "and run `$SAVE NEW_FILE DESTINATION`: the user is asked to approve it."
 
         /** Why this computer cannot run a private session, or null when it can. */
         fun unavailable(): String? = when {
@@ -360,6 +471,12 @@ class PrivateRun private constructor(val dir: Path) : AutoCloseable {
             !Files.isExecutable(Path.of(PYTHON)) -> "Private sessions need Python. Install the python3 package."
             memoryFolder() == null -> "Private sessions need a folder in memory, and XDG_RUNTIME_DIR is not one."
             else -> null
+        }
+
+        /** What this computer's kernel cannot keep a private session from doing, or null. */
+        val gap: String? by lazy {
+            if (Posix.landlockVersion() >= LANDLOCK_SOCKETS) null
+            else "This kernel is too old to stop its commands reaching other programs through socket files."
         }
 
         private fun memoryFolder(): Path? = System.getenv("XDG_RUNTIME_DIR")?.takeIf { it.isNotBlank() }

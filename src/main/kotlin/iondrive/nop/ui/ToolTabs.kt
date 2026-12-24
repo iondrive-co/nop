@@ -720,8 +720,8 @@ private fun SessionStrip(
                             onDispose { if (selected) agentSession.unwatch() }
                         }
                         // A message from another agent waits on the user exactly as a question does,
-                        // so it is marked as one until it is delivered or discarded.
-                        val held = agentSession.inbox.any { !it.approved }
+                        // so it is marked as one until it is delivered or discarded. So does a file to save.
+                        val held = agentSession.needsAnswer
                         val activity = if (held) Activity.Asking else agentSession.activity
                         val unseen = (agentSession.unseen || held) && !selected
                         val colors = remember(isDark) { AgentStatusColors(isDark) }

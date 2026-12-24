@@ -91,6 +91,7 @@ fun AgentPanel(
         selected.handoverError?.takeUnless { selected.handoverPending }?.let { Text("Handover failed. $it") }
         // What other agents have sent this one, held until the user delivers or discards it.
         AgentInbox(selected)
+        SaveRequestPanel(selected)
         selected.quotaNotice?.takeIf { !selected.ended && !selected.handoverPending }?.let { notice ->
             AgentQuotaPanel(
                 session = selected,

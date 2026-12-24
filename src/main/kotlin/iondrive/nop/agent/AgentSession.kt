@@ -263,6 +263,12 @@ class AgentSession(
 
     val isPrivate: Boolean get() = privateRun != null
 
+    /** What a private session's agent has asked to have saved. Null for an ordinary one, which saves for itself. */
+    val saveRequests: SaveRequests? get() = privateRun?.saves
+
+    /** Whether nop itself is holding something in this tab for the user to answer. */
+    val needsAnswer: Boolean get() = inbox.any { !it.approved } || saveRequests?.waiting.orEmpty().isNotEmpty()
+
     /**
      * What this tab's runs carry in their environment to prove to [AgentSocket] which tab they are.
      * One per tab, kept across handovers and reopens, so the id other agents reply to stays the same

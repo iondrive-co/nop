@@ -165,7 +165,7 @@ fun HandoverProviderList(
                     onAction = { onHandOver(target(), isPrivate) },
                     isPrivate = isPrivate,
                     onPrivateChange = { chosen: Boolean -> isPrivate = chosen }.takeUnless { privateOnly },
-                    privateHint = "Nothing saved from here on. Can read files, not change them.",
+                    privateHint = "Nothing saved from here on, unless you approve it. Can read files.",
                     canAct = account.provider != Provider.Local || readings[account.name]?.asOf != null,
                 )
             }
@@ -205,7 +205,7 @@ fun HandoverProviderCard(
     isPrivate: Boolean = false,
     /** Null when the choice is already made. */
     onPrivateChange: ((Boolean) -> Unit)? = null,
-    privateHint: String = "Nothing saved on this computer. Can read files, not change them.",
+    privateHint: String = "Nothing saved on this computer, unless you approve it. Can read files.",
 ) {
     val border = if (JewelTheme.isDark) Color(0xFF393B40) else Color(0xFFD3D5DB)
     val cardBackground = if (JewelTheme.isDark) Color(0xFF26282B) else Color(0xFFF7F8FA)
@@ -384,7 +384,7 @@ private fun PrivateChoice(isPrivate: Boolean, onChange: ((Boolean) -> Unit)?, en
                 when {
                     unavailable != null -> unavailable
                     onChange == null -> "A private session can only be handed over to another private one."
-                    else -> hint
+                    else -> listOfNotNull(hint, PrivateRun.gap).joinToString("\n")
                 },
             )
         },
