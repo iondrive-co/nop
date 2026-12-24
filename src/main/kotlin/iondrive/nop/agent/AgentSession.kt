@@ -1519,7 +1519,7 @@ class AgentSession(
             Spawn.command(own, projectDir, seed?.takeIf { it.isNotBlank() }?.let(privateRun::opening), resumeId, isPrivate = true).also {
                 VendorConfig.carryAnswers(from = account, to = own, projectDir.toPath().toAbsolutePath())
                 VendorConfig.prepareForInteractive(own, isPrivate = true)
-            }.let { if (account.provider == Provider.OpenAI) CodexLaunch.wrap(it, privateRun.dir, privateRun.dir) else it }
+            }.let { if (account.provider == Provider.OpenAI) CodexLaunch.wrap(it, Path.of("/tmp"), privateRun.dir, reachedIn = privateRun.control) else it }
         } else {
             // The MCP servers the user's own CLI would have, which the account's isolated home hides.
             val mcp = McpServers.prepare(account, projectDir)
@@ -1561,7 +1561,7 @@ class AgentSession(
             screenClearsStartUpdates = account.provider == Provider.OpenAI,
             prepareCommand = if (carried == null && (account.provider == Provider.Local || privateRun != null)) {
                 {
-                    val ready = if (account.provider == Provider.Local) LocalModel.prepare(account, command) else command
+                    val ready = if (account.provider == Provider.Local) LocalModel.prepare(account, command, projectDir) else command
                     privateRun?.wrap(ready, account, projectDir) ?: ready
                 }
             } else null,

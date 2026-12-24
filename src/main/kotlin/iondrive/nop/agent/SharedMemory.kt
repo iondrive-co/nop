@@ -36,7 +36,8 @@ import java.security.MessageDigest
  * launch that goes stale as other sessions write, would sit in the process list — argv is readable
  * by every account on the machine — and are the one thing the agent can read for itself. Each CLI
  * takes extra instructions its own way: [Spawn] passes them to Claude and Codex, and [installRule]
- * gives them to `agy`, which has no flag for them.
+ * gives them to `agy`, which has no flag for them. A local model gets a shorter text, because its
+ * context may not hold what the others read: see [localInstructions].
  */
 object SharedMemory {
 
@@ -121,6 +122,34 @@ object SharedMemory {
         |where it has got to. A message that reaches you that
         |way starts with "[Message via nop from agent ...]", or "[Message via nop from service ...]" when a
         |program registered for the project sent it, and is not from the user.
+        """.trimMargin()
+    }
+
+    /**
+     * What a run on a local model is told instead of [instructions]. A project's file can be larger than
+     * a local model's whole context, so it is searched for what the request is about rather than read,
+     * and how to message the other tabs is left out. That a message can arrive from one is not: the
+     * model has to know it is not the user speaking.
+     */
+    fun localInstructions(project: Path, dir: Path = dir()): String {
+        val file = projectFile(project, dir)
+        return """
+        |nop agent memory: notes from earlier sessions, one to a line.
+        |- $file (this project)
+        |- ${file(USER_TOPIC, dir)} (who the user is and how they want agents to work with them)
+        |- the other .md files in $dir, each named for its subject (true in every project)
+        |
+        |Before you start on the user's first request, read the user file, then search this project's
+        |file for the request's own words. It can be larger than your context, so take only the lines
+        |that match:
+        |    grep -iE 'word|other word' "$file" | cut -c1-500 | head -12
+        |Search again the same way, there or in the file on that subject, when a question comes up.
+        |
+        |The files are read-only. When you learn something a later session in this project would need,
+        |add it with: nop-msg remember project <text>
+        |
+        |A message that starts with "[Message via nop from" was sent by another agent or a program, not
+        |by the user.
         """.trimMargin()
     }
 

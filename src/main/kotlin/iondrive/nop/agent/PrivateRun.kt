@@ -67,6 +67,13 @@ class PrivateRun private constructor(val dir: Path) : AutoCloseable {
     private val saveCommand: Path = dir.resolve("nop-save")
     private var saveListener: ServerSocketChannel? = null
 
+    /**
+     * Holds the socket nop reaches a Codex backend at. [INSIDE] makes it and passes what comes to it on
+     * to the backend's own, which is in the sandbox's `/tmp` and so nowhere nop could open it. A short
+     * name, because a socket's whole path can be no longer than 107 bytes.
+     */
+    val control: Path = dir.resolve("cx")
+
     /** One for each account the session has run on, by name: two of one provider keep the same files. */
     private val homes = ConcurrentHashMap<String, Path>()
     private val signIns = ConcurrentHashMap<String, SignIn>()
@@ -125,9 +132,10 @@ class PrivateRun private constructor(val dir: Path) : AutoCloseable {
         }
         listenForSaves()
         val programs = listOfNotNull(Path.of(command.argv.first()), CliTools.locate(account.provider))
+        val backend = command.env[CodexLaunch.SOCKET_ENV]?.let { Path.of(it).fileName.toString() }.orEmpty()
         return command.copy(
             argv = sandbox(projectDir.toPath().toAbsolutePath(), programs, account(account).homePath) +
-                listOf(PYTHON, "-I", "-c", INSIDE, socket.toString(), INSIDE_PORT.toString()) + command.argv,
+                listOf(PYTHON, "-I", "-c", INSIDE, socket.toString(), INSIDE_PORT.toString(), backend) + command.argv,
             env = command.env + env + mapOf("DISABLE_AUTOUPDATER" to "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" to "1"),
         )
     }
@@ -162,6 +170,8 @@ class PrivateRun private constructor(val dir: Path) : AutoCloseable {
             }
         }
         addAll(listOf("--bind", dir.toString(), dir.toString(), "--chdir", project.toString()))
+        // Under a name of its own for [INSIDE] to write to, which it then closes to the session.
+        addAll(listOf("--bind", control.toString(), CONTROL, "--ro-bind", control.toString(), control.toString()))
         for (name in DESKTOP_ENV) addAll(listOf("--unsetenv", name))
         // The CLI and what it runs write under HOME whatever else they are told.
         for ((name, value) in mapOf("HOME" to home.toString(), "TMPDIR" to "/tmp", "XDG_RUNTIME_DIR" to "/run")) {
@@ -347,6 +357,9 @@ class PrivateRun private constructor(val dir: Path) : AutoCloseable {
         /** What the agent runs to have a file saved. */
         private const val SAVE = "/run/nop-save"
 
+        /** Where [INSIDE] makes the socket that nop finds in [control]. */
+        private const val CONTROL = "/nop-control"
+
         /** The first version of the kernel's Landlock that can say which sockets a program may connect to. */
         internal const val LANDLOCK_SOCKETS = 9
         private const val SIGN_IN_CHECK_MS = 500L
@@ -384,14 +397,22 @@ class PrivateRun private constructor(val dir: Path) : AutoCloseable {
          * end is outside the sandbox: an open SSH connection would run commands for it. Landlock is what
          * closes those, for itself and everything it starts, and where it fails the CLI is not started.
          * A socket the session made itself stays open to it. See [gap] for a kernel that has only some of this.
+         * The first version of Landlock is left alone: under it no file can be moved between two folders.
+         *
+         * For Codex it also makes the socket in [control]. nop connects to that from outside, and would
+         * follow a link to any socket there is, so nothing in the session can put another in its place.
          *
          * A core size limit of 1 rather than 0: the kernel hands a crash to a handler such as
          * systemd-coredump whatever the limit is, except at 1, which it takes to mean "not this one".
          */
         private val INSIDE = """
             import ctypes, os, resource, signal, socket, struct, sys, threading
-            path, port, command = sys.argv[1], int(sys.argv[2]), sys.argv[3:]
+            path, port, backend, command = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4:]
             resource.setrlimit(resource.RLIMIT_CORE, (1, 1))
+            if backend:
+                control = socket.socket(socket.AF_UNIX)
+                control.bind("$CONTROL/" + backend)
+                control.listen(64)
             libc = ctypes.CDLL(None, use_errno=True)
             libc.syscall.restype = ctypes.c_long
             def landlock(call, *rest):
@@ -400,9 +421,10 @@ class PrivateRun private constructor(val dir: Path) : AutoCloseable {
                     sys.exit("The private session could not be closed off: " + os.strerror(ctypes.get_errno()))
                 return result
             version = libc.syscall(ctypes.c_long(444), None, ctypes.c_size_t(0), 1)
-            if version > 0:
-                write, connect = 1 << 1, 1 << 16
-                handled = write | (connect if version >= 9 else 0)
+            if version > 1:
+                write, remove, move, connect = 1 << 1, 1 << 5, 1 << 13, 1 << 16
+                change = write | remove | move
+                handled = change | (connect if version >= 9 else 0)
                 rules = landlock(0, struct.pack("=Q", handled), ctypes.c_size_t(8), 0)
                 def allow(place, what):
                     if what & handled:
@@ -411,7 +433,7 @@ class PrivateRun private constructor(val dir: Path) : AutoCloseable {
                 for place in (path, "/run/nop-save.sock"):
                     allow(os.open(place, os.O_PATH), connect)
                 for place in (os.path.dirname(path), "/tmp", "/var/tmp", "/run", "/dev", "/proc"):
-                    allow(os.open(place, os.O_PATH), write)
+                    allow(os.open(place, os.O_PATH), change)
                 # The terminal it was started in is outside, and may be opened again by name.
                 if os.isatty(0):
                     allow(0, write)
@@ -435,7 +457,7 @@ class PrivateRun private constructor(val dir: Path) : AutoCloseable {
                     target.shutdown(socket.SHUT_WR)
                 except OSError:
                     pass
-            def serve(client):
+            def serve(client, path):
                 with client, socket.socket(socket.AF_UNIX) as server:
                     try:
                         server.connect(path)
@@ -445,11 +467,13 @@ class PrivateRun private constructor(val dir: Path) : AutoCloseable {
                     replies.start()
                     pump(client, server)
                     replies.join()
-            def accept():
+            def accept(listener, path):
                 while True:
                     client, _ = listener.accept()
-                    threading.Thread(target=serve, args=(client,), daemon=True).start()
-            threading.Thread(target=accept, daemon=True).start()
+                    threading.Thread(target=serve, args=(client, path), daemon=True).start()
+            threading.Thread(target=accept, args=(listener, path), daemon=True).start()
+            if backend:
+                threading.Thread(target=accept, args=(control, "/tmp/" + backend), daemon=True).start()
             while True:
                 ended, status = os.wait()
                 if ended == cli:
@@ -496,6 +520,7 @@ class PrivateRun private constructor(val dir: Path) : AutoCloseable {
             val run = PrivateRun(OwnerOnly.directory(root.resolve("${ownerTag()}-${UUID.randomUUID().toString().take(8)}")))
             check(inMemory(run.dir)) { "A private session's folder has to be in memory, and ${run.dir} is not." }
             OwnerOnly.directory(run.images)
+            OwnerOnly.directory(run.control)
             // nop holds what is on the session's screen, and a crash would have its memory saved to disk.
             // For good, not until the tab closes: closing it does not clear that memory at once.
             if (!Posix.refuseCrashDumps()) Log.warn("could not turn off crash dumps for a private session")

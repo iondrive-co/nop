@@ -20,10 +20,12 @@ internal object CodexLaunch {
         return separator < 0 || limit !in command.argv.drop(separator + 1)
     }
 
+    /** [reachedIn] is where nop finds the socket, by the same name, when it is not where the backend has it. */
     fun wrap(
         command: AgentCommand,
         socketDirectory: Path? = AgentSocket.socketDir(),
         scriptDirectory: Path = Accounts.dataRoot().resolve("bin"),
+        reachedIn: Path? = null,
     ): AgentCommand {
         if (System.getProperty("os.name").startsWith("Windows", true)) return command
         val dir = socketDirectory ?: return command
@@ -64,7 +66,7 @@ internal object CodexLaunch {
         return command.copy(
             argv = listOf("/bin/bash", script.toString(), socket.toString(), command.argv.first(), temporary?.toString().orEmpty()) + server +
                 listOf("--nop-terminal--", "--remote", "unix://$socket") + terminal,
-            env = command.env + (SOCKET_ENV to socket.toString()) +
+            env = command.env + (SOCKET_ENV to (reachedIn?.resolve(name) ?: socket).toString()) +
                 ("CODEX_HOME" to Path.of(command.env.getValue("HOME")).resolve(".codex").toString()) +
                 temporary?.let { mapOf(DIRECTORY_ENV to it.toString()) }.orEmpty(),
         )

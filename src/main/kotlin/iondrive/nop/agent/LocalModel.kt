@@ -2,11 +2,14 @@ package iondrive.nop.agent
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
+import java.io.File
 import java.io.IOException
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.nio.file.Files
+import java.nio.file.Path
 import java.time.Duration
 import java.time.Instant
 
@@ -109,7 +112,42 @@ internal object LocalModel {
     /** What Claude Code allows a reply when it is not told. */
     private const val CLI_REPLY_ALLOWANCE = 32_000
 
-    fun prepare(account: Account, command: AgentCommand): AgentCommand {
+    /**
+     * The most tokens of a file one read may return on a model with a context of [context]. The CLI's
+     * own limit would let a single large file fill a small context. Past it the CLI returns the first
+     * page, or says which lines to ask for.
+     */
+    internal fun readAllowance(context: Int): Int = (context / 8).coerceAtMost(CLI_READ_ALLOWANCE)
+
+    /** What Claude Code returns of a file when it is not told. */
+    private const val CLI_READ_ALLOWANCE = 25_000
+
+    /**
+     * The most characters of a command's output the model is sent, which at about four to a token is the
+     * same share of [context] as [readAllowance]. The CLI saves longer output to a file and sends a
+     * short preview with its path.
+     */
+    internal fun outputAllowance(context: Int): Int = (context / 2).coerceIn(CLI_OUTPUT_RANGE)
+
+    /** The least Claude Code accepts for [OUTPUT_SETTING], and what it uses when it is not told. */
+    private val CLI_OUTPUT_RANGE = 4_000..30_000
+
+    /** `BASH_MAX_OUTPUT_LENGTH` is not this: alone, it does not change how much the model is sent. */
+    private const val OUTPUT_SETTING = "bashOutputMaxChars"
+
+    /**
+     * Whether a settings file this run reads already has [OUTPUT_SETTING]. `--settings` beats all of
+     * them, so nop's own value is only for a run where nobody chose one.
+     */
+    private fun choosesOutput(account: Account, projectDir: File): Boolean {
+        val project = projectDir.toPath().resolve(".claude")
+        return listOf(account.homePath, project).flatMap { listOf(it.resolve("settings.json"), it.resolve("settings.local.json")) }
+            .any { file: Path ->
+                runCatching { Json.parseToJsonElement(Files.readString(file)).obj()?.containsKey(OUTPUT_SETTING) }.getOrNull() == true
+            }
+    }
+
+    fun prepare(account: Account, command: AgentCommand, projectDir: File): AgentCommand {
         val url = endpoint(account.endpoint ?: DEFAULT_ENDPOINT)
         val model = discover(url)
         val environment = buildMap {
@@ -137,10 +175,13 @@ internal object LocalModel {
             model.maxContext?.let {
                 put("CLAUDE_CODE_MAX_CONTEXT_TOKENS", it.toString())
                 put("CLAUDE_CODE_MAX_OUTPUT_TOKENS", replyAllowance(it).toString())
+                put("CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS", readAllowance(it).toString())
             }
         }
+        val settings = model.maxContext?.takeUnless { choosesOutput(account, projectDir) }
+            ?.let { listOf("--settings", """{"$OUTPUT_SETTING":${outputAllowance(it)}}""") }.orEmpty()
         return command.copy(
-            argv = command.argv.take(1) + listOf("--model", model.id) + command.argv.drop(1),
+            argv = command.argv.take(1) + listOf("--model", model.id) + settings + command.argv.drop(1),
             env = command.env + environment,
         )
     }

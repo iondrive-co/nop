@@ -4,6 +4,7 @@ import com.sun.net.httpserver.HttpServer
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.net.InetSocketAddress
+import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -22,7 +23,7 @@ class LocalModelTest {
             val home = dir.resolve("account")
             val account = Account("local", Provider.Local, home.toString(), endpoint = "$endpoint/v1/")
             val command = Spawn.command(account, dir.toFile(), seed = "Continue.", resumeId = "previous-session")
-            val launch = LocalModel.prepare(account, command)
+            val launch = LocalModel.prepare(account, command, dir.toFile())
 
             assertEquals(endpoint, launch.env["ANTHROPIC_BASE_URL"])
             assertEquals(home.toString(), launch.env["CLAUDE_CONFIG_DIR"])
@@ -44,8 +45,43 @@ class LocalModelTest {
         assertEquals(32_000, LocalModel.replyAllowance(1_000_000))
         withModels("""{"data":[{"id":"local-orchid"}]}""") { endpoint ->
             val account = Account("local", Provider.Local, dir.toString(), endpoint = endpoint)
-            val launch = LocalModel.prepare(account, Spawn.command(account, dir.toFile()))
+            val launch = LocalModel.prepare(account, Spawn.command(account, dir.toFile()), dir.toFile())
             assertFalse("CLAUDE_CODE_MAX_OUTPUT_TOKENS" in launch.env, "a context of unknown size leaves the CLI's own limit")
+        }
+    }
+
+    @Test
+    fun `a file or a command's output may take a share of the context, and never more than the CLI would send`() {
+        assertEquals(4_096, LocalModel.readAllowance(32_768))
+        assertEquals(25_000, LocalModel.readAllowance(1_000_000))
+        assertEquals(16_384, LocalModel.outputAllowance(32_768))
+        assertEquals(4_000, LocalModel.outputAllowance(4_096), "the least the CLI accepts")
+        assertEquals(30_000, LocalModel.outputAllowance(1_000_000))
+
+        val project = Files.createDirectories(dir.resolve("orchard"))
+        val home = Files.createDirectories(dir.resolve("account"))
+        fun launch(endpoint: String): AgentCommand {
+            val account = Account("local", Provider.Local, home.toString(), endpoint = endpoint)
+            return LocalModel.prepare(account, Spawn.command(account, project.toFile(), seed = "Continue."), project.toFile())
+        }
+        withModels("""{"data":[{"id":"local-orchid","meta":{"n_ctx":32768}}]}""") { endpoint ->
+            val run = launch(endpoint)
+            assertEquals("4096", run.env["CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS"])
+            assertEquals(listOf("--settings", """{"bashOutputMaxChars":16384}"""), run.argv.dropWhile { it != "--settings" }.take(2))
+            assertEquals(listOf("--", "Continue."), run.argv.takeLast(2))
+
+            for (file in listOf(home.resolve("settings.json"), project.resolve(".claude/settings.json"), project.resolve(".claude/settings.local.json"))) {
+                Files.createDirectories(file.parent)
+                Files.writeString(file, """{"env":{}}""")
+                assertTrue("--settings" in launch(endpoint).argv, "$file says nothing about it")
+                Files.writeString(file, """{"bashOutputMaxChars":6000}""")
+                assertFalse("--settings" in launch(endpoint).argv, "--settings would beat the choice in $file")
+                Files.delete(file)
+            }
+        }
+        withModels("""{"data":[{"id":"local-orchid"}]}""") { endpoint ->
+            val run = launch(endpoint)
+            assertFalse("CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS" in run.env || "--settings" in run.argv, "a context of unknown size leaves the CLI's own limits")
         }
     }
 
@@ -55,7 +91,7 @@ class LocalModelTest {
             val account = Account("local", Provider.Local, dir.toString(), endpoint = endpoint)
             assertNotNull(LocalModel.status(account).unavailable)
             val error = assertFailsWith<IllegalStateException> {
-                LocalModel.prepare(account, Spawn.command(account, dir.toFile()))
+                LocalModel.prepare(account, Spawn.command(account, dir.toFile()), dir.toFile())
             }
             assertTrue(error.message.orEmpty().contains("no model available"))
         }
@@ -65,7 +101,7 @@ class LocalModelTest {
     fun `the reasoning flag is not overridden, and by default no level is sent at all`() {
         withModels("""{"data":[{"id":"local-orchid"}]}""") { endpoint ->
             fun launch(reasoning: String?) = Account("local", Provider.Local, dir.toString(), reasoning = reasoning, endpoint = endpoint)
-                .let { LocalModel.prepare(it, Spawn.command(it, dir.toFile())) }
+                .let { LocalModel.prepare(it, Spawn.command(it, dir.toFile()), dir.toFile()) }
 
             // The CLI takes this variable over --effort. Blank leaves the flag in charge; "unset" sends no level.
             assertEquals("", launch("low").env["CLAUDE_CODE_EFFORT_LEVEL"])

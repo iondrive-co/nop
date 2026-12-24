@@ -40,6 +40,19 @@ class SharedMemoryTest {
     }
 
     @Test
+    fun `a local model is told to search the project's file rather than read it, in a shorter text`(@TempDir tmp: Path) {
+        val project = tmp.resolve("shop")
+
+        val text = SharedMemory.localInstructions(project, tmp)
+
+        assertTrue("grep -iE 'word|other word' \"${SharedMemory.projectFile(project, tmp)}\"" in text, text)
+        assertTrue(SharedMemory.file(SharedMemory.USER_TOPIC, tmp).toString() in text)
+        assertTrue("nop-msg remember project" in text && "[Message via nop from" in text)
+        assertFalse("Read these before you start" in text || "nop-msg send" in text, text)
+        assertTrue(text.length < SharedMemory.instructions(project, tmp).length * 2 / 3, "${text.length}")
+    }
+
+    @Test
     fun `agy's instructions name the project's file by the variable its run carries`(@TempDir tmp: Path) {
         val text = SharedMemory.instructions(null, tmp)
         assertTrue("\$${SharedMemory.PROJECT_ENV}" in text, text)

@@ -69,7 +69,11 @@ object Spawn {
         // of the session, but refuses to fork one whose system prompt came from a file.
         argv += listOf(
             "--append-system-prompt",
-            if (isPrivate) PrivateRun.INSTRUCTIONS else SharedMemory.instructions(projectDir.toPath()),
+            when {
+                isPrivate -> PrivateRun.INSTRUCTIONS
+                account.provider == Provider.Local -> SharedMemory.localInstructions(projectDir.toPath())
+                else -> SharedMemory.instructions(projectDir.toPath())
+            },
         )
         // The project's own hooks and servers are programs somebody else chose to run on what is said here.
         if (isPrivate) {

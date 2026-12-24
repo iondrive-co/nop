@@ -11,8 +11,12 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.UnixDomainSocketAddress
+import java.nio.ByteBuffer
+import java.nio.channels.SocketChannel
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
 /** What a private session may leave behind, and what its commands can reach. Runs the real sandbox. */
@@ -40,7 +44,11 @@ class PrivateRunTest {
 
     private fun PrivateRun.sh(script: String, project: Path, endpoint: String? = "http://127.0.0.1:9", account: Account = local): String {
         val env = endpoint?.let { mapOf("ANTHROPIC_BASE_URL" to it) }.orEmpty()
-        val command = wrap(AgentCommand(listOf("/bin/sh", "-c", script), env, null), account, project.toFile())
+        return start(AgentCommand(listOf("/bin/sh", "-c", script), env, null), project, account)
+    }
+
+    private fun PrivateRun.start(unwrapped: AgentCommand, project: Path, account: Account): String {
+        val command = wrap(unwrapped, account, project.toFile())
         val output = Files.createTempFile("private-run", ".out")
         try {
             val process = ProcessBuilder(command.argv).redirectErrorStream(true).redirectOutput(output.toFile())
@@ -353,6 +361,82 @@ print(d.decode().split("\r\n")[-1])
         } finally {
             onEdt { sessions.sessions.toList().forEach { sessions.close(it.sessionId) } }
         }
+    }
+
+    @Test
+    fun `a file can be moved from one folder to another`(@TempDir project: Path) {
+        val script = "mkdir /tmp/a /tmp/b; echo plum > /tmp/a/f; /usr/bin/python3 -c 'import os; os.rename(\"/tmp/a/f\", \"/tmp/b/f\")'; cat /tmp/b/f"
+        assertEquals("plum", privateRun().sh(script, project))
+    }
+
+    /** The backend here does as Codex's does: its socket is in a folder it makes in `/tmp`, with a link to it where it was asked for. */
+    @Test
+    fun `nop reaches a Codex backend in the sandbox, by a socket the session cannot replace`(@TempDir project: Path) {
+        val run = privateRun()
+        val codex = project.resolve("codex")
+        Files.writeString(codex, """
+            #!/usr/bin/python3 -I
+            import glob, os, socket, sys, time
+            if sys.argv[1] == "app-server":
+                os.mkdir("/tmp/backend")
+                listener = socket.socket(socket.AF_UNIX)
+                listener.bind("/tmp/backend/real")
+                listener.listen()
+                os.symlink("/tmp/backend/real", sys.argv[3].removeprefix("unix://"))
+                while True:
+                    client, _ = listener.accept()
+                    while said := client.recv(100):
+                        client.sendall(b"heard " + said)
+                    client.close()
+                    open("/tmp/reached", "w").close()
+            def attempt(name, what):
+                try:
+                    what()
+                    print(name, "done")
+                except OSError as error:
+                    print(name, error.strerror)
+            def replace(made):
+                os.symlink("/tmp/backend/real", made + ".link")
+                os.rename(made + ".link", made)
+            for folder in ("${run.control}", "/nop-control"):
+                [made] = glob.glob(folder + "/*.sock")
+                attempt("remove", lambda: os.unlink(made))
+                attempt("replace", lambda: replace(made))
+            attempt("move the folder", lambda: os.rename("${run.control}", "${run.dir}/aside"))
+            for _ in range(3000):
+                if os.path.exists("/tmp/reached"): break
+                time.sleep(0.01)
+        """.trimIndent())
+        codex.toFile().setExecutable(true)
+        val account = Account("codex-birch", Provider.OpenAI, project.resolve("none").toString())
+        val command = CodexLaunch.wrap(
+            AgentCommand(listOf(codex.toString()), mapOf("HOME" to run.account(account).home), null),
+            Path.of("/tmp"), run.dir, reachedIn = run.control,
+        )
+        val output = CompletableFuture.supplyAsync { run.start(command, project, account) }
+        val socket = UnixDomainSocketAddress.of(command.env.getValue(CodexLaunch.SOCKET_ENV))
+        var heard = ""
+        val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
+        // The sandbox's end is there before the backend has made its own, and closes what comes too soon.
+        while (heard.isEmpty() && !output.isDone && System.nanoTime() < until) {
+            heard = runCatching {
+                SocketChannel.open(socket).use {
+                    it.write(ByteBuffer.wrap("plum".toByteArray()))
+                    val reply = ByteBuffer.allocate(100)
+                    it.read(reply)
+                    String(reply.array(), 0, reply.position())
+                }
+            }.getOrDefault("")
+            if (heard.isEmpty()) Thread.sleep(10)
+        }
+        val said = output.get(60, TimeUnit.SECONDS)
+        assertEquals("heard plum", heard, said)
+        assumeTrue(iondrive.nop.terminal.Posix.landlockVersion() > 1)
+        assertEquals(
+            listOf("remove Read-only file system", "replace Read-only file system", "remove Permission denied",
+                "replace Permission denied", "move the folder Device or resource busy"),
+            said.lines(),
+        )
     }
 
     private fun cloud(dir: Path) = Account("claude-birch", Provider.Anthropic, dir.resolve("claude-home").toString())

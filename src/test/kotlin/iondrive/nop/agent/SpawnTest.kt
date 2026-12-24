@@ -352,6 +352,11 @@ class SpawnTest {
         assertTrue(
             "developer_instructions=${Spawn.tomlString(instructions)}" in Spawn.command(codex(), projectDir).argv,
         )
+        val local = Account("local", Provider.Local, "/home/dev/.local/share/nop/agent/homes/local")
+        assertEquals(
+            SharedMemory.localInstructions(projectDir.toPath()),
+            Spawn.command(local, projectDir).argv.after("--append-system-prompt"),
+        )
         val agy = Spawn.command(antigravity(), projectDir).argv
         assertEquals(
             listOf(projectDir.absolutePath, SharedMemory.dir().toString()),
