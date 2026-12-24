@@ -35,6 +35,8 @@ internal object Posix {
         fun sigprocmask(how: Int, set: Pointer, old: Pointer?): Int
         fun execve(path: String, argv: Array<String>, envp: Array<String>): Int
         fun getuid(): Int
+        fun getrlimit(resource: Int, limit: Pointer): Int
+        fun setrlimit(resource: Int, limit: Pointer): Int
         fun renamex_np(from: String, to: String, flags: Int): Int
     }
 
@@ -57,6 +59,7 @@ internal object Posix {
     private const val CLOSE_RANGE_CLOEXEC = 4
     private val SIG_SETMASK = if (MAC) 3 else 2
     private const val RENAME_SWAP = 0x2
+    private const val RLIMIT_CORE = 4
     private const val POLLIN: Short = 0x001
     private const val POLLERR: Short = 0x008
     private const val POLLHUP: Short = 0x010
@@ -70,6 +73,22 @@ internal object Posix {
 
     /** The real user ID of the calling process. */
     fun getuid(): Int = c.getuid()
+
+    /**
+     * Has the kernel save nothing of this process's memory if it crashes, nor of a program it starts
+     * from here on. Only the soft limit is lowered, so a program that wants its dumps can raise it again.
+     * False when the kernel refused.
+     *
+     * A core size limit of 1 rather than 0: the kernel hands a crash to a handler such as
+     * systemd-coredump whatever the limit is, except at 1, which it takes to mean "not this one".
+     */
+    fun refuseCrashDumps(): Boolean {
+        // struct rlimit: the soft limit, then the hard one, 64 bits each.
+        val limit = Memory(16)
+        if (c.getrlimit(RLIMIT_CORE, limit) != 0) return false
+        limit.setLong(0, 1)
+        return c.setrlimit(RLIMIT_CORE, limit) == 0
+    }
 
     fun read(fd: Int, buf: ByteArray, len: Int): Long = c.read(fd, buf, len.toLong())
 

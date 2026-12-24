@@ -26,11 +26,7 @@ object CefShutdownSmoke {
     private const val PASSED = "CEF_SHUTDOWN_PASSED"
     /** Room for a browser start and a page load at their limits, then the quit or restart. */
     private const val CASE_TIMEOUT_SECONDS = 180L
-    /**
-     * A blank page loads in well under a second, but a starved machine can take tens of seconds to
-     * start Chromium's renderer for it: one release check on a box at load 95, pinned to 4 CPUs,
-     * gave up at 30 while every other case in that run loaded the same page in time.
-     */
+    /** A blank page loads in well under a second; this is for a starved machine starting Chromium's renderer. */
     private const val PAGE_LOAD_SECONDS = 60L
     /** A visit answers in milliseconds; this is for a loaded CI runner. */
     private const val COOKIE_WAIT_SECONDS = 30L
@@ -66,6 +62,10 @@ object CefShutdownSmoke {
 
     private fun runAll(scratch: Path) {
         val data = scratch.resolve("data")
+        // A new profile's first page goes by way of the draft tidy page, which only ever goes on to Slack
+        // itself. These cases are about a blank page, and must not wait on the network.
+        val browserData = Files.createDirectories(data.resolve("nop/browser"))
+        Files.writeString(browserData.resolve(SlackDraftTidy.MARKER), "")
         val failed = cases.filterNot { name ->
             // Reopen the preceding quit's profile in a fresh JVM to verify the cookie reached disk.
             if (name != "check-quit-cookie") data.resolve("nop/browser/slack").toFile().deleteRecursively()

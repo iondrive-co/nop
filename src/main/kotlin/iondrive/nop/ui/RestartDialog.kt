@@ -51,10 +51,18 @@ fun RestartDialog(
                 fontWeight = FontWeight.SemiBold,
             )
         }
+        if (stopping.isNotEmpty()) {
+            Text(stoppingLine(stopping), fontWeight = FontWeight.SemiBold)
+        }
         if (carriesOver) {
+            // The user who pressed the button knows what it does: only an agent's request explains it.
             Text(
-                "nop starts again from $into and puts every window back. The agents " +
-                    "and terminals in them keep running through it, mid-turn or not.",
+                if (byUser) {
+                    "Agents and terminals keep running."
+                } else {
+                    "nop starts again from $into and puts every window back. The agents " +
+                        "and terminals in them keep running through it, mid-turn or not."
+                },
             )
         } else {
             Text(
@@ -71,16 +79,12 @@ fun RestartDialog(
         if (update != null) {
             Text(
                 if (update.atRestart) {
-                    "It comes back as ${update.version}, the update downloaded in the background."
+                    "nop comes back as ${update.version}."
                 } else {
                     "${update.version} is downloaded, but cannot take over running terminals: it starts the next " +
                         "time nop is started, not at this restart."
                 },
-                fontWeight = if (update.atRestart) FontWeight.SemiBold else FontWeight.Normal,
             )
-        }
-        if (stopping.isNotEmpty()) {
-            Text("Stopped, and put back ready to run again: ${quoted(stopping)}.", color = ChangeColors.MODIFIED)
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -91,5 +95,13 @@ fun RestartDialog(
         }
     }
 }
+
+/** What a restart does to the launcher runs still going, said first: it is why the user is asked. */
+internal fun stoppingLine(titles: List<String>): String =
+    if (titles.size == 1) {
+        "${quoted(titles)} is still running and will be stopped. Its tab comes back ready to run again."
+    } else {
+        "${quoted(titles)} are still running and will be stopped. Their tabs come back ready to run again."
+    }
 
 private fun quoted(titles: List<String>): String = titles.joinToString(", ") { "“$it”" }

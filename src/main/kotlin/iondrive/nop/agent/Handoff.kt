@@ -123,6 +123,11 @@ object Handoff {
         "$SEED_START${from.label}. Read the brief at ${path.toAbsolutePath()}, " +
             "verify current project state, then continue its Remaining Work. Read linked history only as needed."
 
+    /** Whether [text] is [seedPrompt] for a brief in [dir] exactly as nop wrote it, with nothing of the user's in it. */
+    fun isSeedPrompt(text: String, dir: Path): Boolean = Files.list(dir).use { files ->
+        files.anyMatch { file -> Provider.entries.any { text == seedPrompt(it, file) } }
+    }
+
     /** A character bound, not a provider-specific token estimate. All sections share this limit. */
     internal const val BRIEF_LIMIT = 10_000
 

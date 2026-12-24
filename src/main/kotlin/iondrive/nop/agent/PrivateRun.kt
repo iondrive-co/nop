@@ -1,6 +1,7 @@
 package iondrive.nop.agent
 
 import iondrive.nop.Log
+import iondrive.nop.terminal.Posix
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -20,6 +21,7 @@ import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
 /**
@@ -40,6 +42,10 @@ import kotlin.concurrent.thread
  *
  * What this does not cover: memory itself. The kernel may swap any of it out, and nop holds what is on
  * screen in its own. Nor what the provider keeps of what it is sent.
+ *
+ * Nor is it hidden from the computer it runs on. Another program of the same user can read the folder
+ * and look at the screen, root can read anything, and every user can see the arguments of the commands
+ * the agent runs while they run.
  */
 class PrivateRun private constructor(val dir: Path) : AutoCloseable {
 
@@ -66,6 +72,20 @@ class PrivateRun private constructor(val dir: Path) : AutoCloseable {
             if (signIns.size == 1) keepSignedIn()
         }
         return own
+    }
+
+    private val prompts = AtomicInteger()
+
+    /**
+     * What to start the CLI with so that it is asked [prompt]. Every user of this computer can read a
+     * running program's arguments, so the prompt goes in a file here and they name only the file. The
+     * one nop writes for a handover does no more than that already, and is passed as it is.
+     */
+    fun opening(prompt: String): String {
+        if (Handoff.isSeedPrompt(prompt, dir)) return prompt
+        val file = OwnerOnly.file(dir.resolve("prompt-${prompts.incrementAndGet()}.md"))
+        Files.writeString(file, prompt)
+        return "Read my message in $file and do what it says."
     }
 
     private var keeper: Thread? = null
@@ -359,6 +379,9 @@ class PrivateRun private constructor(val dir: Path) : AutoCloseable {
             val run = PrivateRun(OwnerOnly.directory(root.resolve("${ownerTag()}-${UUID.randomUUID().toString().take(8)}")))
             check(inMemory(run.dir)) { "A private session's folder has to be in memory, and ${run.dir} is not." }
             OwnerOnly.directory(run.images)
+            // nop holds what is on the session's screen, and a crash would have its memory saved to disk.
+            // For good, not until the tab closes: closing it does not clear that memory at once.
+            if (!Posix.refuseCrashDumps()) Log.warn("could not turn off crash dumps for a private session")
             return run
         }
 

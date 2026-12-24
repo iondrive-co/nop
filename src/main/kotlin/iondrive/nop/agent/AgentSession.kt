@@ -1509,7 +1509,7 @@ class AgentSession(
             // Already running: the argv is what it was started with, and its environment is its own.
             AgentCommand(carried.argv, carried.codexControlSocket?.let { mapOf(CodexLaunch.SOCKET_ENV to it) }.orEmpty(), carried.nativeSessionId, carried.isResume)
         } else if (privateRun != null) {
-            Spawn.command(own, projectDir, seed, resumeId, isPrivate = true).also {
+            Spawn.command(own, projectDir, seed?.takeIf { it.isNotBlank() }?.let(privateRun::opening), resumeId, isPrivate = true).also {
                 VendorConfig.carryAnswers(from = account, to = own, projectDir.toPath().toAbsolutePath())
                 VendorConfig.prepareForInteractive(own, isPrivate = true)
             }.let { if (account.provider == Provider.OpenAI) CodexLaunch.wrap(it, privateRun.dir, privateRun.dir) else it }

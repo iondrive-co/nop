@@ -108,6 +108,13 @@ class PrivateRunTest {
     }
 
     @Test
+    fun `a crash of nop itself is not offered to the crash collector either`() {
+        privateRun()
+        val limit = Files.readAllLines(Path.of("/proc/self/limits")).single { it.startsWith("Max core file size") }
+        assertEquals("1", limit.removePrefix("Max core file size").trim().split(Regex("\\s+")).first())
+    }
+
+    @Test
     fun `starting up clears what a dead nop left and nothing a live one has`(@TempDir root: Path) {
         val live = ProcessHandle.current().parent().orElseThrow()
         val started = live.info().startInstant().orElseThrow().toEpochMilli()
@@ -321,6 +328,28 @@ print(d.decode().split("\r\n")[-1])
             assertTrue(folder.toString() in seed, seed)
             assertEquals(1, Files.list(folder).use { files -> files.filter { it.fileName.toString() in seed }.count() })
             assertEquals(last.sessionId, sessions.selectedId)
+        } finally {
+            onEdt { sessions.sessions.toList().forEach { sessions.close(it.sessionId) } }
+        }
+    }
+
+    @Test
+    fun `what the user adds to a private handover's prompt stays out of the command line`(@TempDir tmp: Path) {
+        assumeTrue(PrivateRun.unavailable() == null)
+        val sessions = AgentSessions()
+        val source = onEdt { sessions.open(tmp.toFile(), cloud(tmp)) }
+        try {
+            val draft = source.handoverDraft(local, toPrivate = true)
+            onEdt { sessions.handOver(source, draft.copy(prompt = draft.prompt + " Mention the quince.")) }
+            waitFor { source !in sessions.sessions }
+            val opened = sessions.sessions.single()
+            val argv = opened.run.command.argv
+            assertTrue(argv.none { "quince" in it }, argv.toString())
+            val file = Path.of(argv.last().substringAfter("Read my message in ").substringBefore(" and do"))
+            assertEquals(opened.log.file.parent, file.parent)
+            val prompt = Files.readString(file)
+            assertTrue(prompt.endsWith("Mention the quince."), prompt)
+            assertTrue(Files.exists(Path.of(prompt.substringAfter("Read the brief at ").substringBefore(", verify"))), prompt)
         } finally {
             onEdt { sessions.sessions.toList().forEach { sessions.close(it.sessionId) } }
         }
