@@ -460,6 +460,7 @@ private fun BackupSection(config: AgentConfig, onChange: (AgentConfig) -> Unit) 
         }
     }
 
+    val window = LocalWindow.current
     Column(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text("Session backup", fontWeight = FontWeight.SemiBold)
         Text(
@@ -470,7 +471,7 @@ private fun BackupSection(config: AgentConfig, onChange: (AgentConfig) -> Unit) 
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Link(if (dir == null) "Choose a folder" else "Choose another folder", onClick = {
-                val picked = chooseBackupFolder(dir) ?: return@Link
+                val picked = chooseBackupFolder(window, dir) ?: return@Link
                 refused = Backup.refusal(picked, config)?.let { "Not that folder: $it" }
                 if (refused == null) {
                     typingShare = false
@@ -742,14 +743,14 @@ private fun TabMessagesSection(project: File) {
     }
 }
 
-/** A directory chooser for the backup folder, or null when cancelled. */
-private fun chooseBackupFolder(current: String?): Path? {
+/** A directory chooser for the backup folder, opened over [owner], or null when cancelled. */
+private fun chooseBackupFolder(owner: java.awt.Window?, current: String?): Path? {
     val chooser = JFileChooser().apply {
         dialogTitle = "nop — choose where to back up agent sessions"
         fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
         currentDirectory = current?.let(::File)?.takeIf { it.isDirectory } ?: File(System.getProperty("user.home"))
     }
-    if (chooser.showOpenDialog(null) != JFileChooser.APPROVE_OPTION) return null
+    if (chooser.showOpenDialog(owner) != JFileChooser.APPROVE_OPTION) return null
     return chooser.selectedFile?.toPath()?.toAbsolutePath()?.normalize()
 }
 

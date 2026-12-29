@@ -746,7 +746,7 @@ fun main(args: Array<String>) {
                             onOpenProject = { path -> openProject(workspace.id, path) },
                             onRevealProject = { path -> revealProject(workspace.id, path) },
                             onOpenOther = {
-                                pickProjectDir(initial = workspace.activeTab?.path?.toFile())
+                                pickProjectDir(windowRefs[workspace.id], initial = workspace.activeTab?.path?.toFile())
                                     ?.let { openProject(workspace.id, it) }
                             },
                             onReorder = { tabs -> mutate(workspace.id) { it.copy(tabs = tabs) } },
@@ -1226,7 +1226,7 @@ private fun resolveStartup(arg: Path?): Startup {
     if (saved.isNotEmpty()) {
         return Startup(saved, saved.first { it.open }.id)
     }
-    val picked = pickProjectDir(initial = null) ?: return Startup(emptyList(), 0)
+    val picked = pickProjectDir(owner = null, initial = null) ?: return Startup(emptyList(), 0)
     return Startup(listOf(singleTabWindow(picked)), 0)
 }
 
@@ -1236,14 +1236,17 @@ private fun singleTabWindow(project: Path): Workspace {
     return Workspace(id = 0, name = "", tabs = tabs, active = tabs.first().id)
 }
 
-/** Shows a directory chooser. Returns null if the user cancelled. */
-private fun pickProjectDir(initial: File?): Path? {
+/**
+ * Shows a directory chooser over [owner], so it opens on the screen nop is on; with no window up yet
+ * it is centred on the default screen. Returns null if the user cancelled.
+ */
+private fun pickProjectDir(owner: java.awt.Window?, initial: File?): Path? {
     val chooser = JFileChooser().apply {
         dialogTitle = "nop — choose a project directory"
         fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
         currentDirectory = initial ?: File(System.getProperty("user.home"))
     }
-    val res = chooser.showOpenDialog(null)
+    val res = chooser.showOpenDialog(owner)
     if (res != JFileChooser.APPROVE_OPTION) return null
     val selected = chooser.selectedFile ?: return null
     return selected.toPath().toAbsolutePath().normalize()

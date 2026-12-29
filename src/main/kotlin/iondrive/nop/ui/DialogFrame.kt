@@ -155,8 +155,12 @@ fun DialogFrame(
             styling = ComponentStyling.default(),
         ) {
             // nop's own text-field context menu, the same one the main window provides — see
-            // [NopTextContextMenu].
-            CompositionLocalProvider(LocalTextContextMenu provides NopTextContextMenu) {
+            // [NopTextContextMenu]. And this dialog as the window, so that whatever it opens in turn
+            // (a folder chooser, another dialog) goes over it rather than over the main window.
+            CompositionLocalProvider(
+                LocalTextContextMenu provides NopTextContextMenu,
+                LocalWindow provides window,
+            ) {
                 // Not filling the window until it is placed: Compose packs to the size content takes
                 // at a vast (not unbounded) size, which a filling Box would take all of.
                 Box((if (placed) Modifier.fillMaxSize() else Modifier).background(JewelTheme.globalColors.panelBackground)) {
