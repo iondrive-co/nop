@@ -352,6 +352,12 @@ class SpawnTest {
         assertTrue(
             "developer_instructions=${Spawn.tomlString(instructions)}" in Spawn.command(codex(), projectDir).argv,
         )
+        // How to message the other tabs is in it only for a tab that may.
+        val messaging = SharedMemory.instructions(projectDir.toPath(), messages = true)
+        assertEquals(messaging, Spawn.command(claude(), projectDir, messages = true).argv.after("--append-system-prompt"))
+        assertTrue(
+            "developer_instructions=${Spawn.tomlString(messaging)}" in Spawn.command(codex(), projectDir, messages = true).argv,
+        )
         val local = Account("local", Provider.Local, "/home/dev/.local/share/nop/agent/homes/local")
         assertEquals(
             SharedMemory.localInstructions(projectDir.toPath()),

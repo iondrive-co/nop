@@ -1873,6 +1873,27 @@ class AgentSessionsTest {
     }
 
     @Test
+    fun `whether a tab may message others is kept over a handover and a restart`(@TempDir tmp: Path) {
+        val owner = account("claude-main")
+        val state = sessions()
+        assertNull(state.open(tmp.toFile(), owner).messagesOthers, "it follows the project until the user chooses")
+        assertNull(state.open(tmp.toFile(), owner, messages = false).messagesOthers, "the project already says off")
+        val session = state.open(tmp.toFile(), owner, messages = true)
+        assertEquals(true, session.messagesOthers)
+
+        session.handOver(account("claude-bravo")).get(30, java.util.concurrent.TimeUnit.SECONDS)
+        assertEquals(true, session.messagesOthers, "a handover leaves it as it was")
+
+        val restored = sessions()
+        restored.restore(listOf(session.asOpenAgent()!!), tmp.toFile(), listOf(owner, account("claude-bravo")))
+        assertEquals(true, restored.sessions.single().messagesOthers)
+
+        val draft = session.handoverDraft(owner).copy(messages = false)
+        session.handOver(draft.target, draft = draft).get(30, java.util.concurrent.TimeUnit.SECONDS)
+        assertFalse(AgentMessages.maySend(session), "unless the user changed it on the way")
+    }
+
+    @Test
     fun `a starting session preserves its pending launch instead of borrowing a conversation`(@TempDir tmp: Path) {
         val owner = account("codex", Provider.OpenAI)
         val session = sessions().open(tmp.toFile(), owner, seed = "Read the queued work and continue.")

@@ -61,12 +61,14 @@ class AgentPickerTest {
         privateOnly: Boolean = false,
         persist: Boolean = true,
         width: Int = 700,
+        messages: Boolean = false,
     ) : AutoCloseable {
         private var accounts by mutableStateOf(initialAccounts)
         val removed = mutableListOf<String>()
         val updated = mutableListOf<Account>()
         val launched = mutableListOf<Account>()
         val launchedPrivate = mutableListOf<String>()
+        val launchedMessages = mutableListOf<Boolean?>()
         private var time = 0L
         // Every call into the scene is made on the AWT thread: see HandoverPromptEditorTest.
         private val scene = onEdt {
@@ -82,6 +84,7 @@ class AgentPickerTest {
                             readings = emptyMap(),
                             modelsFor = { listOf("code-model") },
                             privateOnly = privateOnly,
+                            messages = messages,
                             onHandOver = ::launch,
                             onUpdateAccount = update,
                         )
@@ -93,6 +96,7 @@ class AgentPickerTest {
                         modelsFor = { listOf("code-model") },
                         onUpdateAccount = update,
                         onRemoveAccount = { removed += it.name },
+                        messages = messages,
                         onLaunch = ::launch,
                         onReopen = {},
                         onSettings = {},
@@ -101,8 +105,9 @@ class AgentPickerTest {
             }
         }
 
-        private fun launch(account: Account, isPrivate: Boolean) {
+        private fun launch(account: Account, isPrivate: Boolean, messages: Boolean?) {
             launched += account
+            launchedMessages += messages
             if (isPrivate) launchedPrivate += account.name
         }
 
@@ -180,6 +185,33 @@ class AgentPickerTest {
                 picker.click(picker.nodes(start).single())
                 assertEquals(listOf("account-alpha"), picker.launchedPrivate, "$provider, handover $handover")
             }
+        }
+    }
+
+    @Test
+    fun `messaging other agents starts as it is and changes only when picked`() {
+        for (handover in listOf(false, true)) for (on in listOf(false, true)) {
+            Picker(accounts.take(1), handover, messages = on).use { picker ->
+                val start = if (handover) "Hand over" else "Start"
+                val (now, other) = if (on) "On" to "Off" else "Off" to "On"
+                picker.settle()
+                picker.click(picker.nodes(start).single())
+                picker.click(picker.nodes(now).single())
+                picker.click(picker.nodes(other).single())
+                assertTrue(picker.nodes(now).isEmpty(), "the list closes on a choice")
+                picker.click(picker.nodes(start).single())
+                assertEquals(listOf(null, !on), picker.launchedMessages, "handover $handover, on $on")
+                assertTrue(picker.updated.isEmpty(), "it is the tab's, not the account's")
+            }
+        }
+    }
+
+    @Test
+    fun `a private session is not offered messaging`() {
+        Picker(accounts.take(1), handover = true, privateOnly = true).use { picker ->
+            picker.settle()
+            assertTrue(picker.nodes("Reasoning:").isNotEmpty())
+            assertTrue(picker.nodes("Message other agents:").isEmpty())
         }
     }
 
@@ -301,7 +333,7 @@ class AgentPickerTest {
     fun `choices and Start fit a narrow picker`() {
         Picker(listOf(accounts.first()), width = 350).use { picker ->
             picker.settle()
-            for (label in listOf("Model:", "Reasoning:", "Start")) {
+            for (label in listOf("Model:", "Reasoning:", "Message other agents:", "Start")) {
                 val bounds = picker.nodes(label).single().boundsInRoot
                 assertTrue(bounds.left >= 0 && bounds.right <= 350, "$label must fit the picker")
             }

@@ -115,7 +115,10 @@ fun HandoverProviderList(
     actionLabel: String = "Hand over",
     /** Set for a private session, which can only be handed over to another. */
     privateOnly: Boolean = false,
-    onHandOver: (Account, isPrivate: Boolean) -> Unit,
+    /** Whether the tab may message other agents now, which it goes on doing unless another choice is made here. */
+    messages: Boolean = false,
+    /** The last is null when the choice about messages was left alone. */
+    onHandOver: (Account, isPrivate: Boolean, messages: Boolean?) -> Unit,
     onUpdateAccount: ((Account) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -134,6 +137,7 @@ fun HandoverProviderList(
                 var modelOverride by remember { mutableStateOf<String?>(null) }
                 var reasoningOverride by remember { mutableStateOf<String?>(null) }
                 var isPrivate by remember { mutableStateOf(privateOnly) }
+                var messagesOverride by remember { mutableStateOf<Boolean?>(null) }
                 fun target() = account.copy(
                     model = (modelOverride ?: account.model)?.takeUnless { it == DEFAULT_CHOICE },
                     reasoning = (reasoningOverride ?: account.reasoning)?.takeUnless { it == DEFAULT_CHOICE },
@@ -162,7 +166,12 @@ fun HandoverProviderList(
                         openDropdown = if (openDropdown == next) null else next
                     },
                     actionLabel = actionLabel,
-                    onAction = { onHandOver(target(), isPrivate) },
+                    onAction = { onHandOver(target(), isPrivate, messagesOverride) },
+                    messages = messagesOverride ?: messages,
+                    onSelectMessages = { chosen ->
+                        messagesOverride = chosen
+                        openDropdown = null
+                    },
                     isPrivate = isPrivate,
                     onPrivateChange = { chosen: Boolean -> isPrivate = chosen }.takeUnless { privateOnly },
                     privateHint = "Nothing saved from here on, unless you approve it. Can read files.",
@@ -173,7 +182,15 @@ fun HandoverProviderList(
     }
 }
 
-enum class AgentChoice { Model, Reasoning }
+enum class AgentChoice(val label: String) {
+    Model("Model"),
+    Reasoning("Reasoning"),
+
+    /** Whether the agent may message the ones in other tabs. See [iondrive.nop.agent.AgentMessages.maySend]. */
+    Messages("Message other agents"),
+}
+
+private fun onOff(on: Boolean) = if (on) "On" else "Off"
 
 /**
  * One provider card in the handover panel.
@@ -206,6 +223,9 @@ fun HandoverProviderCard(
     /** Null when the choice is already made. */
     onPrivateChange: ((Boolean) -> Unit)? = null,
     privateHint: String = "Nothing saved on this computer, unless you approve it. Can read files.",
+    /** Whether the agent may message others. Not offered for a private session, which has no way to. */
+    messages: Boolean = false,
+    onSelectMessages: (Boolean) -> Unit = {},
 ) {
     val border = if (JewelTheme.isDark) Color(0xFF393B40) else Color(0xFFD3D5DB)
     val cardBackground = if (JewelTheme.isDark) Color(0xFF26282B) else Color(0xFFF7F8FA)
@@ -275,12 +295,18 @@ fun HandoverProviderCard(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             // A local server runs the one model it has loaded, so only the reasoning is a choice.
-            AgentChoice.entries.filter { !local || it == AgentChoice.Reasoning }.forEach { choice ->
+            AgentChoice.entries.filter {
+                when (it) {
+                    AgentChoice.Model -> !local
+                    AgentChoice.Reasoning -> true
+                    AgentChoice.Messages -> !isPrivate
+                }
+            }.forEach { choice ->
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("${choice.name}:", color = AgentMuted)
+                    Text("${choice.label}:", color = AgentMuted)
                     OutlinedButton(
                         onClick = { onToggleDropdown(choice) },
                         enabled = isCliInstalled && (choice != AgentChoice.Reasoning || !reasoningInModel),
@@ -290,7 +316,11 @@ fun HandoverProviderCard(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                if (choice == AgentChoice.Model) selectedModel else selectedReasoning,
+                                when (choice) {
+                                    AgentChoice.Model -> selectedModel
+                                    AgentChoice.Reasoning -> selectedReasoning
+                                    AgentChoice.Messages -> onOff(messages)
+                                },
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.widthIn(max = 160.dp),
@@ -315,14 +345,25 @@ fun HandoverProviderCard(
             Text("This model includes its reasoning level.", color = AgentMuted)
         }
 
-        if (openDropdown != null && (openDropdown != AgentChoice.Reasoning || !reasoningInModel)) {
-            val options = if (openDropdown == AgentChoice.Model) {
-                models
-            } else {
-                (listOf(DEFAULT_CHOICE, selectedReasoning) + account.provider.reasoningLevels).distinct()
+        val openChoice = openDropdown?.takeUnless {
+            (it == AgentChoice.Reasoning && reasoningInModel) || (it == AgentChoice.Messages && isPrivate)
+        }
+        if (openChoice != null) {
+            val options = when (openChoice) {
+                AgentChoice.Model -> models
+                AgentChoice.Reasoning -> (listOf(DEFAULT_CHOICE, selectedReasoning) + account.provider.reasoningLevels).distinct()
+                AgentChoice.Messages -> listOf(onOff(false), onOff(true))
             }
-            val selected = if (openDropdown == AgentChoice.Model) selectedModel else selectedReasoning
-            val onSelect = if (openDropdown == AgentChoice.Model) onSelectModel else onSelectReasoning
+            val selected = when (openChoice) {
+                AgentChoice.Model -> selectedModel
+                AgentChoice.Reasoning -> selectedReasoning
+                AgentChoice.Messages -> onOff(messages)
+            }
+            val onSelect: (String) -> Unit = when (openChoice) {
+                AgentChoice.Model -> onSelectModel
+                AgentChoice.Reasoning -> onSelectReasoning
+                AgentChoice.Messages -> { chosen -> onSelectMessages(chosen == onOff(true)) }
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

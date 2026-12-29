@@ -124,7 +124,7 @@ fun AgentInbox(session: AgentSession, modifier: Modifier = Modifier) {
                             message.fromProject.absoluteFile.normalize() == session.projectDir.absoluteFile.normalize()
                         ) {
                             OutlinedButton(onClick = { AgentMessages.setAutoDeliver(session.projectDir, true) }) {
-                                Text("Always deliver between ${session.projectDir.name}'s tabs")
+                                Text("Always deliver within the ${session.projectDir.name} project")
                             }
                         }
                     }

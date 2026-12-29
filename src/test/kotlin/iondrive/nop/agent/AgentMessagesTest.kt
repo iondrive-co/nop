@@ -232,11 +232,23 @@ class AgentMessagesTest {
         assertTrue("nop-msg send ${from.shortId}" in text, "the reply address is the sender's id")
         assertTrue("not the user" in text)
         assertTrue(text.endsWith("\n\nStop running nop --help."))
+
+        // One that may not send is not pointed at a command that would refuse it.
+        val oneWay = AgentMessages.envelope(from, "Stop running nop --help.", canReply = false)
+        assertFalse("nop-msg" in oneWay, oneWay)
+        assertTrue("not the user" in oneWay && oneWay.endsWith("\n\nStop running nop --help."), oneWay)
     }
 
     @Test
-    fun `a message is held for the user, and nothing is typed until they deliver it`(@TempDir dir: Path) {
-        val (from, to) = tabs(dir, "sender" to Provider.Anthropic, "recipient" to Provider.Antigravity)
+    fun `a message to another project is held for the user, and nothing is typed until they deliver it`(
+        @TempDir project: Path,
+        @TempDir elsewhere: Path,
+        @TempDir config: Path,
+    ) = withConfigRoot(config) {
+        val (from) = tabs(elsewhere, "sender" to Provider.Anthropic)
+        val (to) = tabs(project, "recipient" to Provider.Antigravity)
+        AgentMessages.sessions = { listOf(from, to) }
+        onEdt { AgentMessages.setMaySend(from, true) }
         val outcome = onEdt { AgentMessages.send(from, to.shortId, "hello") }.get(15, TimeUnit.SECONDS)
         assertFalse(outcome.isError, outcome.text)
         assertTrue(outcome.text.startsWith("Held for the user"), outcome.text)
@@ -311,11 +323,14 @@ class AgentMessagesTest {
         AgentMessages.sessions = { listOf(from, to, stranger) }
 
         val before = onEdt { AgentMessages.send(from, to.shortId, "before") }.get(15, TimeUnit.SECONDS)
-        assertTrue(before.text.startsWith("Held for the user"), before.text)
+        assertEquals(AgentMessages.REFUSED, before, "off until the user turns it on")
+        assertTrue(to.inbox.isEmpty())
 
         // Turned on, what the project's tabs already hold from each other goes in too.
+        val waiting = AgentMessages.Held("sender", from.shortId, project.toFile(), "earlier", "[header]\n\nearlier", 1, sender = AgentMessages.senderOf(from))
+        to.inbox.add(waiting)
         onEdt { AgentMessages.setAutoDeliver(project.toFile(), true) }
-        assertTrue(to.inbox.single().approved)
+        assertTrue(waiting.approved)
         assertTrue(iondrive.nop.Settings.loadAgentAutoDeliver(project), "the choice is kept")
 
         val after = onEdt { AgentMessages.send(from, to.shortId, "after") }.get(15, TimeUnit.SECONDS)
@@ -324,13 +339,67 @@ class AgentMessagesTest {
         assertTrue(held.approved)
 
         // Another project's tab is held all the same.
+        onEdt { AgentMessages.setMaySend(stranger, true) }
         val foreign = onEdt { AgentMessages.send(stranger, to.shortId, "from outside") }.get(15, TimeUnit.SECONDS)
         assertTrue(foreign.text.startsWith("Held for the user"), foreign.text)
         assertFalse(to.inbox.last().approved)
 
         onEdt { AgentMessages.setAutoDeliver(project.toFile(), false) }
         assertFalse(iondrive.nop.Settings.loadAgentAutoDeliver(project))
-        assertTrue(onEdt { AgentMessages.send(from, to.shortId, "off again") }.get(15, TimeUnit.SECONDS).text.startsWith("Held for the user"))
+        assertEquals(AgentMessages.REFUSED, onEdt { AgentMessages.send(from, to.shortId, "off again") }.get(15, TimeUnit.SECONDS))
+    }
+
+    @Test
+    fun `a tab's own setting wins over its project's, both ways`(
+        @TempDir project: Path,
+        @TempDir config: Path,
+    ) = withConfigRoot(config) {
+        val (a, b) = tabs(project, "a" to Provider.Anthropic, "b" to Provider.OpenAI)
+        fun send(from: AgentSession, to: AgentSession) =
+            onEdt { AgentMessages.send(from, to.shortId, "hello") }.get(15, TimeUnit.SECONDS)
+
+        // On in a project that is off: this tab's messages go in, and the other is still refused.
+        onEdt { AgentMessages.setMaySend(a, true) }
+        val sent = send(a, b)
+        assertTrue(sent.text.startsWith("Delivered") && "That agent cannot reply" in sent.text, sent.text)
+        assertTrue(sent.text.lines().last().startsWith("message ${idOf(sent)} waiting: "), sent.text)
+        assertTrue(b.inbox.single().approved)
+        assertFalse("nop-msg send" in b.inbox.single().typed)
+        assertEquals(AgentMessages.REFUSED, send(b, a))
+        assertTrue(a.inbox.isEmpty())
+        assertFalse(AgentMessages.list(b).isError, "it can still see the other tabs")
+
+        // Off in a project that is on: the other way round, and nothing of its own is let through.
+        onEdt { AgentMessages.setMaySend(a, false) }
+        assertEquals(null, a.messagesOthers, "the same as the project says, so it follows the project")
+        val held = AgentMessages.Held("a", a.shortId, project.toFile(), "earlier", "[header]\n\nearlier", 1, sender = AgentMessages.senderOf(a))
+        a.messagesOthers = false
+        b.inbox.add(held)
+        onEdt { AgentMessages.setAutoDeliver(project.toFile(), true) }
+        assertFalse(held.approved, "a tab the user turned off has nothing delivered by the project's setting")
+        assertEquals(AgentMessages.REFUSED, send(a, b))
+        assertTrue(send(b, a).text.startsWith("Delivered"))
+    }
+
+    @Test
+    fun `the refusal says where the message belongs and names no other way to send it`() {
+        assertTrue(AgentMessages.REFUSED.isError)
+        assertTrue("in your reply to the user" in AgentMessages.REFUSED.text)
+        assertFalse("nop-msg" in AgentMessages.REFUSED.text)
+    }
+
+    @Test
+    fun `a tab turned off cannot register a service to send as`(
+        @TempDir project: Path,
+        @TempDir config: Path,
+    ) = withConfigRoot(config) {
+        val (tab) = tabs(project, "a" to Provider.Anthropic)
+        // Its messages would wait for Deliver here, so there is nothing to get round.
+        assertEquals(null, onEdt { AgentMessages.refuseService(tab, "Task scheduler") })
+        onEdt { AgentMessages.setAutoDeliver(project.toFile(), true) }
+        assertEquals(null, onEdt { AgentMessages.refuseService(tab, "Task scheduler") })
+        onEdt { AgentMessages.setMaySend(tab, false) }
+        assertEquals(AgentMessages.REFUSED, onEdt { AgentMessages.refuseService(tab, "Task scheduler") })
     }
 
     @Test
@@ -345,16 +414,24 @@ class AgentMessagesTest {
 
     @Test
     fun `a tab cannot message itself, and an empty message is refused`(@TempDir dir: Path) {
-        val (me) = tabs(dir, "me" to Provider.OpenAI)
-        assertTrue(onEdt { AgentMessages.send(me, me.shortId, "hi") }.get(15, TimeUnit.SECONDS).isError)
-        assertTrue(onEdt { AgentMessages.send(me, "me", "   ") }.get(15, TimeUnit.SECONDS).isError)
+        val (me, other) = tabs(dir, "me" to Provider.OpenAI, "other" to Provider.OpenAI)
+        me.messagesOthers = true
+        for ((to, text) in listOf(me.shortId to "hi", other.shortId to "   ")) {
+            val outcome = onEdt { AgentMessages.send(me, to, text) }.get(15, TimeUnit.SECONDS)
+            assertTrue(outcome.isError && outcome != AgentMessages.REFUSED, outcome.text)
+        }
     }
 
     @Test
-    fun `every run is told how to reach the other tabs`() {
-        val text = SharedMemory.instructions(null)
+    fun `a run is told how to reach the other tabs only when its tab may`() {
+        val text = SharedMemory.instructions(null, messages = true)
         assertTrue("nop-msg list" in text && "nop-msg send" in text)
         assertTrue(AgentSocket.helperPath().toString() in text)
+
+        val off = SharedMemory.instructions(null)
+        assertFalse("nop-msg list" in off || "nop-msg send" in off, off)
+        assertTrue("nop-msg remember" in off, "the memory is not part of it")
+        assertTrue(AgentMessages.ENVELOPE_START.trim() in off, "a message can still reach it, and is not the user")
     }
 
     @Test
@@ -466,9 +543,13 @@ class AgentMessagesTest {
     @Test
     fun `a full inbox scrolls and leaves the terminal below it room to type in`(
         @TempDir project: Path,
+        @TempDir elsewhere: Path,
         @TempDir config: Path,
     ) = withConfigRoot(config) {
-        val (from, to) = tabs(project, "sender" to Provider.Anthropic, "recipient" to Provider.Anthropic)
+        val (from) = tabs(elsewhere, "sender" to Provider.Anthropic)
+        val (to) = tabs(project, "recipient" to Provider.Anthropic)
+        AgentMessages.sessions = { listOf(from, to) }
+        onEdt { AgentMessages.setMaySend(from, true) }
         repeat(19) { i ->
             onEdt { AgentMessages.send(from, to.shortId, "status report $i\n" + "line\n".repeat(12)) }.get(15, TimeUnit.SECONDS)
         }
@@ -587,7 +668,7 @@ class AgentMessagesTest {
         val (from, to) = tabs(project, "sender" to Provider.Anthropic, "recipient" to Provider.Anthropic)
         val (stranger) = tabs(elsewhere, "stranger" to Provider.Antigravity)
         AgentMessages.sessions = { listOf(from, to, stranger) }
-        onEdt { AgentMessages.setAutoDeliver(project.toFile(), true) }
+        onEdt { AgentMessages.setAutoDeliver(project.toFile(), true); AgentMessages.setMaySend(stranger, true) }
         running(to)
         val typed = typedHere()
         to.run.session.draftPending = true

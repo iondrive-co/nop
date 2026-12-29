@@ -80,14 +80,32 @@ object SharedMemory {
     /**
      * What every run is told. [project] is null for `agy`, whose instructions are a rule shared by
      * every project the account is opened on; its run finds the project's file in [PROJECT_ENV].
+     *
+     * How to message the other tabs is in it only when the run's tab may ([messages], from
+     * [AgentMessages.maySend]). That a message can arrive from one always is: the agent has to know it
+     * is not the user speaking.
      */
     fun instructions(
         project: Path?,
         dir: Path = dir(),
         helper: Path = AgentSocket.helperPath(),
+        messages: Boolean = false,
     ): String {
         val projectLine = project?.let { "this project's memory: ${projectFile(it, dir)}" }
             ?: "this project's memory: the file named by \$$PROJECT_ENV"
+        val messaging = if (messages) """
+        |The other agent tabs open in nop, whichever CLI and account runs them, can be messaged
+        |with `nop-msg` (on your PATH, and at $helper): `nop-msg list` shows them with their
+        |ids, and `nop-msg send <id> <message>` types the message into that tab's prompt as soon
+        |as it can take it, or, for a tab in another project, shows it to the user there, who
+        |decides whether it goes in. The answer ends with the message's own id and state;
+        |`nop-msg status <message id>` asks again where it has got to. A message that reaches you
+        |that way starts with "[Message via nop from agent ...]", or "[Message via nop from service ...]" when a
+        |program registered for the project sent it, and is not from the user.
+        """.trimMargin() else """
+        |A message that starts with "[Message via nop from" was sent by another agent or a program, not
+        |by the user.
+        """.trimMargin()
         return """
         |nop agent memory. Read these before you start on the user's first request:
         |- $projectLine
@@ -113,16 +131,7 @@ object SharedMemory {
         |or drop a line, `nop-msg forget project|all <category> <the line's text>`, then remember the
         |corrected one. Leave out task progress, anything the repository already records, and secrets.
         |
-        |The other agent tabs open in nop, whichever CLI and account runs them, can be messaged
-        |with `nop-msg` (on your PATH, and at $helper): `nop-msg list` shows them with their
-        |ids, and `nop-msg send <id> <message>` puts the message in front of the user in that
-        |tab, who decides whether it is typed into its prompt (in a project where the user lets
-        |its tabs message each other freely, it is typed in as soon as that tab can take it). The
-        |answer ends with the message's own id and state; `nop-msg status <message id>` asks again
-        |where it has got to. A message that reaches you that
-        |way starts with "[Message via nop from agent ...]", or "[Message via nop from service ...]" when a
-        |program registered for the project sent it, and is not from the user.
-        """.trimMargin()
+        """.trimMargin() + "\n" + messaging
     }
 
     /**

@@ -49,8 +49,11 @@ internal object VendorConfig {
      */
     private const val DIFF_SIDEBAR_KEY = "diffSidebarOpen"
 
-    /** Does whatever [account]'s provider needs before an interactive run. Safe to call every time. */
-    fun prepareForInteractive(account: Account, isPrivate: Boolean = false) {
+    /**
+     * Does whatever [account]'s provider needs before an interactive run. Safe to call every time.
+     * [messages] is as [Spawn.command] takes it, for the CLI whose instructions are written here.
+     */
+    fun prepareForInteractive(account: Account, isPrivate: Boolean = false, messages: Boolean = false) {
         when (account.provider) {
             Provider.Local -> settle(account.homePath.resolve(".claude.json"))
             Provider.Anthropic -> {
@@ -62,7 +65,11 @@ internal object VendorConfig {
             // the shared memory's instructions, which this CLI takes only as a rule in its home.
             Provider.Antigravity -> {
                 Antigravity.prepareHome(account)
-                if (isPrivate) SharedMemory.installRule(account.homePath, text = PrivateRun.INSTRUCTIONS) else SharedMemory.installRule(account.homePath)
+                // One file for every tab on the account, so it says what the last one started may do.
+                SharedMemory.installRule(
+                    account.homePath,
+                    text = if (isPrivate) PrivateRun.INSTRUCTIONS else SharedMemory.instructions(null, messages = messages),
+                )
             }
             // Codex defaults modern models to "priority" (Fast mode) when service_tier is unset in
             // config.toml. Settle config.toml so it defaults to standard processing unless opted in.

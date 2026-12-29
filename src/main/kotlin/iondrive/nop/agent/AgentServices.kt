@@ -55,6 +55,10 @@ internal object AgentServices {
         return path
     }
 
+    /** Whether [project] already has a service called [name]. */
+    fun isRegistered(name: String, project: File, dir: Path = directory()): Boolean =
+        isPlainName(name) && read(dir.resolve(fileName(name, project.absoluteFile.normalize()))) != null
+
     /** The service whose ticket [ticket] is. */
     fun identify(ticket: String, dir: Path = directory()): Registration? = registrations(dir)
         .firstOrNull { MessageDigest.isEqual(it.second.ticket.toByteArray(), ticket.toByteArray()) }?.second

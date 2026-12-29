@@ -87,6 +87,8 @@ object Handover {
         val authorizedReasoning: String? = null,
         val codexControlSocket: String? = null,
         val startupPrompt: String? = null,
+        /** See [iondrive.nop.agent.AgentSession.messagesOthers]. */
+        val messagesOthers: Boolean? = null,
         val pty: PtyRecord? = null,
     )
 

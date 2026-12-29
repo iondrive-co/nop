@@ -29,14 +29,16 @@ import javax.swing.Timer
  * that basis would let one project's code drive the agents in every other. The user reading it first
  * is the check that holds whoever sent it.
  *
- * The one exception is a project the user has opened up ([setAutoDeliver]): a message between two
- * tabs of that project goes in without waiting for Deliver. That gives the project's own code no
- * reach it did not have — its agents already read and run it — while a message from any other
+ * Whether a tab may send at all is the user's to say ([maySend]): their choice for that tab, or else
+ * for its project ([setAutoDeliver]), and off until they have made one. A tab that may not is refused
+ * outright rather than held, and is not told at its start that it could. One that may has its
+ * messages to its own project's tabs go in without waiting for Deliver. That gives the project's own
+ * code no reach it did not have — its agents already read and run it — while a message to any other
  * project's tab is still held, so the risk above stays shut.
  *
  * A service ([AgentServices]) — a program of the user's with no tab, registered from one of a
- * project's tabs — sends the same way under its own name, but only to that project's tabs, so it is
- * held or let through exactly as a message between those tabs would be.
+ * project's tabs — sends the same way under its own name, but only to that project's tabs. The
+ * project's setting alone decides whether its messages are held or let through.
  *
  * Delivered, a message carries its sender and how to answer ([envelope]). Codex takes it over its
  * private control socket, independently of its composer and dialogs. Other CLIs take a paste and
@@ -67,7 +69,7 @@ object AgentMessages {
         val from: String,
         /** The sender's id, or a service's name, for the log. */
         val fromId: String,
-        /** The sender's project, which decides whether [setAutoDeliver] lets it through. */
+        /** The sender's project. [setAutoDeliver] lets through what that project's own tabs already hold. */
         val fromProject: File,
         /** What the user reads, and exactly what is typed after the header. */
         val body: String,
@@ -157,7 +159,10 @@ object AgentMessages {
     private val autoDeliverCache = HashMap<File, Boolean>()
     private var autoDeliverRevision by mutableStateOf(0)
 
-    /** Whether messages between [project]'s own tabs go in without the user's Deliver. */
+    /**
+     * Whether [project]'s tabs may message each other, for each tab the user has not chosen for
+     * ([maySend]), and whether its services' messages go in without the user's Deliver.
+     */
     fun autoDelivers(project: File): Boolean {
         autoDeliverRevision
         return autoDeliverCache.getOrPut(key(project)) { Settings.loadAgentAutoDeliver(key(project).toPath()) }
@@ -165,25 +170,51 @@ object AgentMessages {
 
     /**
      * The user's choice for [project]. Turned on, whatever its tabs already hold from each other is
-     * delivered too; turned off, a message already let through is not called back.
+     * delivered too, except from a tab the user turned off; turned off, a message already let through
+     * is not called back.
      */
     fun setAutoDeliver(project: File, on: Boolean) {
         val dir = key(project)
         Settings.saveAgentAutoDeliver(dir.toPath(), on)
         autoDeliverCache[dir] = on
         autoDeliverRevision++
-        Log.info("agent messages between tabs in $dir: ${if (on) "delivered without asking" else "held for the user"}")
+        Log.info("agent messages between tabs in $dir: ${if (on) "on" else "off"}")
         if (!on) return
+        val turnedOff = sessions().filter { it.messagesOthers == false }.map(::senderOf)
         sessions().filter { key(it.projectDir) == dir && !it.ended }.forEach { s ->
-            s.inbox.filter { key(it.fromProject) == dir }.forEach { it.approved = true }
+            s.inbox.filter { key(it.fromProject) == dir && it.sender !in turnedOff }.forEach { it.approved = true }
             s.persistInbox()
         }
         startPump()
     }
 
-    /** Whether a message from [from] to [to] goes in without the user's Deliver. */
+    /** Whether [tab] may message other tabs: the user's choice for it, or else for its project. */
+    fun maySend(tab: AgentSession): Boolean = !tab.isPrivate && (tab.messagesOthers ?: autoDelivers(tab.projectDir))
+
+    /** The user's choice for [tab]. It holds from the next message; one already sent is not called back. */
+    fun setMaySend(tab: AgentSession, on: Boolean) {
+        tab.messagesOthers = choice(tab.projectDir, on)
+        Log.info("agent messages from ${tab.shortId}: ${if (on) "on" else "off"}")
+    }
+
+    /** [on] as a tab in [project] keeps it: null, to go on following the project, when that says the same. */
+    internal fun choice(project: File, on: Boolean?): Boolean? = on?.takeIf { it != autoDelivers(project) }
+
+    /** Whether a message from [from], which may send, to [to] goes in without the user's Deliver. */
     internal fun passesUnasked(from: AgentSession, to: AgentSession): Boolean =
-        key(from.projectDir) == key(to.projectDir) && autoDelivers(to.projectDir)
+        key(from.projectDir) == key(to.projectDir) && maySend(from)
+
+    /** [answer] saying too that no reply will come, above the status line it has to end with. */
+    private fun withNoReply(answer: String): String =
+        answer.substringBeforeLast('\n') + "\nThat agent cannot reply: the user has messages from its tab turned off.\n" +
+            answer.substringAfterLast('\n')
+
+    /**
+     * Why [caller] may not register the service [name], or null when it may. A service's messages go
+     * in where its project lets them, so a tab turned off there cannot make itself one to send as.
+     */
+    internal fun refuseService(caller: AgentSession, name: String): Outcome? =
+        REFUSED.takeIf { !maySend(caller) && autoDelivers(caller.projectDir) && !AgentServices.isRegistered(name, caller.projectDir) }
 
     /** Forgets what was read from [Settings], for tests that point it somewhere else. */
     internal fun forgetAutoDeliver() = autoDeliverCache.clear()
@@ -222,8 +253,15 @@ object AgentMessages {
             "${describe(s)}$waiting$going$freely$mine"
     }
 
-    /** Holds [message] in the inbox of the tab [to] names, for the user to deliver or discard. */
+    /**
+     * Puts [message] in the inbox of the tab [to] names: let through between tabs of one project, held
+     * for the user to deliver or discard otherwise. Refused when [caller] may not send ([maySend]).
+     */
     fun send(caller: AgentSession, to: String, message: String): CompletableFuture<Outcome> {
+        if (!maySend(caller)) {
+            Log.info("agent message from ${caller.shortId} refused: the user has its messages off")
+            return completedFuture(REFUSED)
+        }
         val text = clean(message).trim()
         refuseText(text)?.let { return completedFuture(it) }
         val target = when (val found = resolve(to, sessions())) {
@@ -233,22 +271,24 @@ object AgentMessages {
         if (target === caller) return completedFuture(Outcome("that is your own tab", isError = true))
         refuseTarget(target)?.let { return completedFuture(it) }
         val unasked = passesUnasked(caller, target)
+        val canReply = maySend(target)
         val held = Held(
             from = "tab \"${clean(caller.title)}\" (${caller.shortId}, ${caller.account.provider.id}/${caller.account.name}, in ${caller.projectDir.name})",
             fromId = caller.shortId,
             fromProject = caller.projectDir,
             body = text,
-            typed = envelope(caller, text),
+            typed = envelope(caller, text, canReply),
             at = System.currentTimeMillis(),
             sender = senderOf(caller),
         )
-        return enqueue(target, held, unasked, shownAs = "your tab's name", freely = "tabs in ${target.projectDir.name} may message each other freely")
+        return enqueue(target, held, unasked, shownAs = "your tab's name", freely = "the user lets your tab message the others in ${target.projectDir.name}")
+            .thenApply { if (it.isError || canReply) it else it.copy(text = withNoReply(it.text)) }
     }
 
     /**
      * As [send], from a service: only to a tab of its own project, and headed with the service's name
-     * rather than any tab's. It goes in unasked exactly when a message between that project's own tabs
-     * would.
+     * rather than any tab's. It goes in unasked when the project's setting is on ([autoDelivers]),
+     * whatever the user chose for the tab it is to.
      */
     internal fun sendService(caller: AgentServices.Registration, to: String, message: String): CompletableFuture<Outcome> {
         val text = clean(message).trim()
@@ -578,7 +618,7 @@ object AgentMessages {
         return Outcome(found.line)
     }
 
-    private fun senderOf(tab: AgentSession) = "tab:${tab.sessionId}"
+    internal fun senderOf(tab: AgentSession) = "tab:${tab.sessionId}"
 
     private fun senderOf(service: AgentServices.Registration) = "service:${key(service.projectDir)}:${service.name}"
 
@@ -617,11 +657,13 @@ object AgentMessages {
     /**
      * [text] as the recipient reads it: who it is from and how to answer, above the message. The
      * header is the whole of what tells an agent this did not come from the user — though the user
-     * did choose to let it through, one message at a time or for the whole project.
+     * did choose to let it through, one message at a time or for the sender's tab or project. A
+     * recipient that may not send is not told how to answer, since its answer would be refused.
      */
-    internal fun envelope(from: AgentSession, text: String): String = clean(
+    internal fun envelope(from: AgentSession, text: String, canReply: Boolean = true): String = clean(
         "${ENVELOPE_START}agent \"${from.title}\" (${from.shortId}, ${from.account.provider.id}/${from.account.name}, " +
-            "in ${from.projectDir.name}), not the user. Reply: nop-msg send ${from.shortId} \"...\"]",
+            "in ${from.projectDir.name}), not the user" +
+            (if (canReply) ". Reply: nop-msg send ${from.shortId} \"...\"]" else "; no reply.]"),
     ) + "\n\n" + clean(text)
 
     /**
@@ -664,6 +706,12 @@ object AgentMessages {
 
     /** How every message nop delivers begins, from an agent ([envelope]) or a service ([serviceEnvelope]). */
     internal const val ENVELOPE_START = "[Message via nop from "
+
+    /** The answer to a tab that may not send. It names no other way to reach an agent, since there is none to use. */
+    internal val REFUSED = Outcome(
+        "Not sent. The user has messages from this tab to other agents turned off. Say it in your reply to the user instead.",
+        isError = true,
+    )
 
     /** What a message waits on when nothing holds it back: the pump's next pass. */
     private const val NEXT_PASS = "nop's next pass, within half a second"

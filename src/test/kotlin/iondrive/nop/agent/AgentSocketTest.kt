@@ -192,18 +192,25 @@ class AgentSocketTest {
         assertTrue(list.lines().single { me.shortId in it }.endsWith("(you)"), list)
         assertTrue(list.lines().any { other.shortId in it }, list)
 
+        // Refused until the user lets the tab send, with nothing left behind in the other's inbox.
+        val (off, offReply) = helper(me.agentTicket, "send", other.shortId, "too soon")
+        assertEquals(1, off, offReply)
+        assertEquals("nop-msg: ${AgentMessages.REFUSED.text}", offReply.trim())
+        assertTrue(other.inbox.isEmpty())
+        me.messagesOthers = true
+
         val (sent, reply) = helper(me.agentTicket, "send", other.shortId, "hello", "there")
         assertEquals(0, sent, reply)
-        assertTrue(reply.startsWith("Held for the user"), reply)
+        assertTrue(reply.startsWith("Delivered"), reply)
         val id = reply.trim().lines().last().split(" ")[1]
         val (asked, status) = helper(me.agentTicket, "status", id)
         assertEquals(0, asked, status)
-        assertTrue(status.startsWith("message $id held: "), status)
+        assertTrue(status.startsWith("message $id waiting: "), status)
 
         val (piped, pipedReply) = helper(me.agentTicket, "send", "other", stdin = "first line\nsecond line\n")
         assertEquals(0, piped, pipedReply)
         assertEquals(listOf("hello there", "first line\nsecond line"), other.inbox.map { it.body })
-        assertTrue(other.inbox.none { it.approved }, "nothing goes in without the user")
+        assertTrue(other.inbox.all { it.approved }, "the user let this tab message its project's others")
 
         val (refused, why) = helper("not-a-ticket", "list")
         assertEquals(1, refused)
@@ -222,6 +229,7 @@ class AgentSocketTest {
         val serviceMessage = other.inbox.last()
         assertTrue(serviceMessage.typed.startsWith("[Message via nop from service \"Task scheduler\""))
         assertFalse("nop-msg send" in serviceMessage.typed)
+        assertFalse(serviceMessage.approved, "a tab's own setting lets no service through")
         assertFalse(me.shortId in serviceMessage.typed)
     }
 }

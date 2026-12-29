@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import iondrive.nop.Ago
+import iondrive.nop.ShortPath
 import iondrive.nop.agent.Account
 import iondrive.nop.agent.AccountHomes
 import iondrive.nop.agent.AgentConfig
@@ -111,10 +112,12 @@ fun AccountsDialog(
     onLogIn: (Account) -> Unit,
     onLogOut: (Account) -> Unit = { Login.logOut(it) },
     onClose: () -> Unit,
-    /** The project the dialog was opened from, whose tab-messaging switch it shows. */
+    /**
+     * The project the dialog was opened from, as its agent tabs have it: the root of its repository,
+     * or the folder itself when it is not in one. What is chosen for syncing, and whose tab-messaging
+     * switch is shown.
+     */
     project: File? = null,
-    /** The root of [project]'s repository, which is what is chosen for syncing; [project] when it is not one. */
-    syncRoot: File? = project,
     /** A reading taken after a reset was used, for the caller's map that [readings] comes from. */
     onReading: (Account, UsageReading) -> Unit = { _, _ -> },
 ) {
@@ -187,7 +190,7 @@ fun AccountsDialog(
                 Panel(modifier = Modifier.padding(vertical = 4.dp), padding = 12.dp) {
                     BackupSection(config = draft, onChange = { update(it) })
                     Divider(orientation = Orientation.Horizontal)
-                    SyncSection(config = draft, root = syncRoot, onChange = { update(it) })
+                    SyncSection(config = draft, root = project, onChange = { update(it) })
                     project?.let {
                         Divider(orientation = Orientation.Horizontal)
                         TabMessagesSection(it)
@@ -718,25 +721,29 @@ private fun TextFieldState.replaceWith(value: String) = edit { replace(0, length
 private fun speed(rateLimit: Int): String = if (rateLimit > 0) "up to $rateLimit KB/s" else "no speed cap"
 
 /**
- * Whether [project]'s agent tabs may message each other without the user delivering each message.
- * Per project, since what makes it safe is that sender and recipient share one: see
- * [AgentMessages.setAutoDeliver].
+ * Whether [project]'s agent tabs may message each other, for each tab the user has not chosen for
+ * itself. Per project, since what makes it safe is that sender and recipient share one: see
+ * [AgentMessages.setAutoDeliver]. The rest of this dialog is about every project, so this names its
+ * own, by its folder too: two projects can have folders of one name.
  */
 @Composable
-private fun TabMessagesSection(project: File) {
+internal fun TabMessagesSection(project: File) {
     val on = AgentMessages.autoDelivers(project)
     Column(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text("Messages between agent tabs", fontWeight = FontWeight.SemiBold)
+        Text("Messages between agents in the ${project.name} project", fontWeight = FontWeight.SemiBold)
         CheckboxRow(
-            text = "Deliver messages between ${project.name}'s tabs without asking",
+            text = "Let agents in the ${project.name} project message each other",
             checked = on,
             onCheckedChange = { AgentMessages.setAutoDeliver(project, it) },
         )
+        Text("Only for ${ShortPath.of(project.toPath())}. Every other project has its own setting.", color = AgentMuted)
         Text(
             if (on) {
-                "Typed straight into the recipient's prompt. Messages from other projects' tabs still wait for you."
+                "Messages go straight into the recipient's prompt. Right-click a tab to stop its messages. " +
+                    "Messages from other projects still wait for you to press Deliver."
             } else {
-                "Each message waits in the recipient tab until you press Deliver."
+                "An agent's messages are refused. Right-click a tab to allow its messages. " +
+                    "Messages from the project's registered services wait for you to press Deliver."
             },
             color = AgentMuted,
         )

@@ -54,7 +54,8 @@ import javax.swing.SwingUtilities
  * see [AgentMessages.Status].
  *
  * A tab can also register a service for its project (`service-register`, then the service's name on
- * the next line), and is answered with the path of the registration [AgentServices] keeps. The
+ * the next line), and is answered with the path of the registration [AgentServices] keeps, unless
+ * that would get round the user having its messages off ([AgentMessages.refuseService]). The
  * service — a program of the user's with no tab — then makes the same `list` and `send` requests
  * with the registration's ticket in place of a tab's, and reaches only that project's tabs. It can
  * also ask after its own messages (`status`), and do nothing else: no memory, and no registering of
@@ -248,7 +249,9 @@ object AgentSocket {
 
         // As memory: the project is read on the EDT, the registration written here.
         override fun registerService(caller: AgentSession, name: String): AgentMessages.Outcome {
-            val project = onEdt { caller.projectDir } ?: return AgentMessages.Outcome("nop did not answer in time", isError = true)
+            val (project, refused) = onEdt { caller.projectDir to AgentMessages.refuseService(caller, name) }
+                ?: return AgentMessages.Outcome("nop did not answer in time", isError = true)
+            refused?.let { return it }
             val endpoint = socket ?: return AgentMessages.Outcome("nop's socket is not open", isError = true)
             return runCatching { AgentMessages.Outcome(AgentServices.register(name, project, endpoint).toAbsolutePath().toString()) }
                 .getOrElse { AgentMessages.Outcome("could not register the service: ${it.message ?: it}", isError = true) }

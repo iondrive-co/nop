@@ -64,8 +64,13 @@ fun AgentPicker(
     onUpdateAccount: ((Account) -> Unit)? = null,
     /** Takes the account out of nop's list, as Settings' Remove does. */
     onRemoveAccount: ((Account) -> Unit)? = null,
-    /** Starts a session carrying the model and reasoning picked for the account, private if that was ticked. */
-    onLaunch: (Account, isPrivate: Boolean) -> Unit,
+    /** Whether an agent started here may message others unless another choice is made: the project's setting. */
+    messages: Boolean = false,
+    /**
+     * Starts a session carrying the model and reasoning picked for the account, private if that was
+     * ticked. The last is whether it may message other agents, or null when that was left alone.
+     */
+    onLaunch: (Account, isPrivate: Boolean, messages: Boolean?) -> Unit,
     onReopen: (PastSession) -> Unit,
     onSettings: () -> Unit,
 ) {
@@ -114,6 +119,7 @@ fun AgentPicker(
                         onPicked = { openDropdown = null },
                         onUpdateAccount = onUpdateAccount,
                         onRemove = onRemoveAccount?.let { remove -> { remove(account) } },
+                        messages = messages,
                         onLaunch = onLaunch,
                     )
                 }
@@ -211,7 +217,8 @@ private fun AccountCard(
     onPicked: () -> Unit,
     onUpdateAccount: ((Account) -> Unit)?,
     onRemove: (() -> Unit)?,
-    onLaunch: (Account, isPrivate: Boolean) -> Unit,
+    messages: Boolean,
+    onLaunch: (Account, isPrivate: Boolean, messages: Boolean?) -> Unit,
 ) {
     // Follow settings changes while retaining choices when no persistence callback is supplied.
     var selected by remember(account.model) { mutableStateOf(account.model ?: DEFAULT_CHOICE) }
@@ -222,6 +229,7 @@ private fun AccountCard(
     )
     // Asked for each session rather than saved with the account, so it is never on unnoticed.
     var isPrivate by remember { mutableStateOf(false) }
+    var messagesOverride by remember { mutableStateOf<Boolean?>(null) }
     // Asked once before it happens: this card is clicked to start work, and a Remove taken by a
     // stray click loses the account's model and handover settings with it.
     var confirmingRemove by remember { mutableStateOf(false) }
@@ -245,7 +253,12 @@ private fun AccountCard(
         openDropdown = openDropdown,
         onToggleDropdown = onToggleDropdown,
         actionLabel = "Start",
-        onAction = { onLaunch(chosenAccount, isPrivate) },
+        onAction = { onLaunch(chosenAccount, isPrivate, messagesOverride) },
+        messages = messagesOverride ?: messages,
+        onSelectMessages = { chosen ->
+            messagesOverride = chosen
+            onPicked()
+        },
         isPrivate = isPrivate,
         onPrivateChange = { isPrivate = it },
         usage = "",

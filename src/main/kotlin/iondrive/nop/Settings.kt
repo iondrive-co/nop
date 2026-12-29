@@ -554,8 +554,8 @@ object Settings {
     }
 
     /**
-     * Whether this project's agent tabs may message each other without the user delivering each
-     * message (see [iondrive.nop.agent.AgentMessages]). Off unless the user has turned it on.
+     * Whether this project's agent tabs may message each other, for each tab the user has not chosen
+     * for itself (see [iondrive.nop.agent.AgentMessages]). Off unless the user has turned it on.
      */
     fun loadAgentAutoDeliver(projectPath: Path): Boolean =
         runCatching { Files.readString(projectDataDir(projectPath).resolve("agent-auto-deliver")).trim() == "1" }.getOrDefault(false)
@@ -737,6 +737,8 @@ object Settings {
         val authorizedReasoning: String = "",
         /** A CLI still starting has no native id yet; preserve the prompt it was launched with. */
         val pendingStart: String? = null,
+        /** Whether the user lets the tab message others, or null when it follows its project. */
+        val messagesOthers: Boolean? = null,
     )
 
     /**
@@ -782,6 +784,11 @@ object Settings {
                     authorizedModel = parts.getOrNull(7)?.trim().orEmpty(),
                     authorizedReasoning = parts.getOrNull(8)?.trim().orEmpty(),
                     pendingStart = pendingStart,
+                    messagesOthers = when (parts.getOrNull(10)?.trim()) {
+                        "1" -> true
+                        "0" -> false
+                        else -> null
+                    },
                 )
             }
             .toList()
@@ -809,6 +816,7 @@ object Settings {
                     flatten(agent.authorizedModel),
                     flatten(agent.authorizedReasoning),
                     agent.pendingStart?.let { "start:" + java.util.Base64.getEncoder().encodeToString(it.toByteArray(Charsets.UTF_8)) }.orEmpty(),
+                    agent.messagesOthers?.let { if (it) "1" else "0" }.orEmpty(),
                 ).joinToString("\t")
             }
             Files.writeString(f, if (body.isEmpty()) body else body + "\n")

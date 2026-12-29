@@ -44,13 +44,23 @@ object Spawn {
         mcp: McpServers.Launch = McpServers.Launch.NONE,
         /** For a private session, whose CLI is to use nothing that leads out of it. See [PrivateRun]. */
         isPrivate: Boolean = false,
+        /** Whether the tab may message the others, and so is told how. See [AgentMessages.maySend]. */
+        messages: Boolean = false,
     ): AgentCommand = when (account.provider) {
-        Provider.Anthropic, Provider.Local -> claude(account, projectDir, seed, resumeId, mcp, isPrivate)
-        Provider.OpenAI -> codex(account, projectDir, seed, resumeId, mcp, isPrivate)
+        Provider.Anthropic, Provider.Local -> claude(account, projectDir, seed, resumeId, mcp, isPrivate, messages)
+        Provider.OpenAI -> codex(account, projectDir, seed, resumeId, mcp, isPrivate, messages)
         Provider.Antigravity -> antigravity(account, projectDir, seed, resumeId, isPrivate)
     }
 
-    private fun claude(account: Account, projectDir: File, seed: String?, resumeId: String?, mcp: McpServers.Launch, isPrivate: Boolean): AgentCommand {
+    private fun claude(
+        account: Account,
+        projectDir: File,
+        seed: String?,
+        resumeId: String?,
+        mcp: McpServers.Launch,
+        isPrivate: Boolean,
+        messages: Boolean,
+    ): AgentCommand {
         val argv = mutableListOf(CliTools.resolve(Provider.Anthropic), "--permission-mode", "bypassPermissions")
         if (account.provider == Provider.Anthropic) {
             account.model?.takeIf { it != DEFAULT_CHOICE }?.let { argv += listOf("--model", it) }
@@ -72,7 +82,7 @@ object Spawn {
             when {
                 isPrivate -> PrivateRun.INSTRUCTIONS
                 account.provider == Provider.Local -> SharedMemory.localInstructions(projectDir.toPath())
-                else -> SharedMemory.instructions(projectDir.toPath())
+                else -> SharedMemory.instructions(projectDir.toPath(), messages = messages)
             },
         )
         // The project's own hooks and servers are programs somebody else chose to run on what is said here.
@@ -166,6 +176,7 @@ object Spawn {
         resumeId: String?,
         mcp: McpServers.Launch,
         isPrivate: Boolean,
+        messages: Boolean,
     ): AgentCommand {
         val argv = mutableListOf(
             CliTools.resolve(Provider.OpenAI),
@@ -199,7 +210,7 @@ object Spawn {
             ?.let { argv += listOf("-c", "model_reasoning_effort=\"$it\"") }
         // A developer message is Codex's one per-run way in for extra instructions. It replaces any
         // `developer_instructions` in the account's own config.toml for runs nop starts.
-        val instructions = if (isPrivate) PrivateRun.INSTRUCTIONS else SharedMemory.instructions(projectDir.toPath())
+        val instructions = if (isPrivate) PrivateRun.INSTRUCTIONS else SharedMemory.instructions(projectDir.toPath(), messages = messages)
         argv += listOf("-c", "developer_instructions=${tomlString(instructions)}")
         if (isPrivate) argv += listOf("-c", "web_search=\"disabled\"")
         argv += McpServers.codexOverrides(mcp.servers, mcp.codexConfigured)

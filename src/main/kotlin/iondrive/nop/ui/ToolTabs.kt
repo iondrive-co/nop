@@ -75,6 +75,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import iondrive.nop.StripDrag
 import iondrive.nop.agent.Activity
+import iondrive.nop.agent.AgentMessages
 import iondrive.nop.agent.AgentSession
 import iondrive.nop.agent.AgentSessions
 import iondrive.nop.browser.SlackAttention
@@ -737,6 +738,7 @@ private fun SessionStrip(
                             contextMenu = {
                                 listOfNotNull(
                                     TabMenuItem.Item("Rename…") { renamingId = agentSession.sessionId },
+                                    messagesMenuItem(agentSession),
                                     if (agentSession.isPrivate) null else TabMenuItem.Submenu(
                                         "Send to project",
                                         if (otherProjects.isEmpty()) {
@@ -1040,6 +1042,15 @@ private fun projectMenuLabel(project: Path, all: List<Path>): String {
 }
 
 val LocalWindow = staticCompositionLocalOf<java.awt.Window?> { null }
+
+/** Turns [session]'s messages to other agents on or off, or null for a private tab, which has none. */
+internal fun messagesMenuItem(session: AgentSession): TabMenuItem.Item? {
+    if (session.isPrivate) return null
+    val on = AgentMessages.maySend(session)
+    return TabMenuItem.Item(if (on) "Stop messages to other agents" else "Allow messages to other agents") {
+        AgentMessages.setMaySend(session, !on)
+    }
+}
 
 /** An entry in a tool strip tab's context menu. */
 internal sealed interface TabMenuItem {

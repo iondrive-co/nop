@@ -83,7 +83,10 @@ class AgentSessions {
         titleByUser: Boolean = false,
         /** Keeps the session in memory only. Throws when this computer cannot. See [PrivateRun]. */
         isPrivate: Boolean = false,
-    ): AgentSession = open(dir, account, seed, resumeId, baselineSha, title, titleByUser, if (isPrivate) PrivateRun.create() else null)
+        /** Whether the tab may message others, or null to follow the project. See [AgentMessages.maySend]. */
+        messages: Boolean? = null,
+    ): AgentSession =
+        open(dir, account, seed, resumeId, baselineSha, title, titleByUser, if (isPrivate) PrivateRun.create() else null, messages)
 
     private fun open(
         dir: File,
@@ -94,6 +97,7 @@ class AgentSessions {
         title: String?,
         titleByUser: Boolean,
         privateRun: PrivateRun?,
+        messages: Boolean? = null,
     ): AgentSession {
         val session = AgentSession(
             dir,
@@ -109,6 +113,7 @@ class AgentSessions {
             resumesAfterReset = { of -> resumesAfterReset(of) },
             onExited = { ended -> close(ended.sessionId) },
             privateRun = privateRun,
+            messages = AgentMessages.choice(dir, messages),
         )
         // A new tab has a new log, and this is the only name in it until the CLI offers one. Without
         // it the name would be gone the next time this conversation is reopened from the picker.
@@ -177,7 +182,8 @@ class AgentSessions {
         val index = _sessions.indexOf(source)
         source.shelveForBranch()
         return open(source.projectDir, point.account, seed = question, resumeId = nativeId,
-            baselineSha = source.baselineSha, title = "${source.title} · branch", titleByUser = true).also {
+            baselineSha = source.baselineSha, title = "${source.title} · branch", titleByUser = true,
+            messages = source.messagesOthers).also {
             it.log.append(AgentEvent.ConversationBranched(source.sessionId, point.conversation, point.boundary, System.currentTimeMillis()))
             close(source.sessionId)
             move(_sessions.indexOf(it), index)
@@ -267,6 +273,7 @@ class AgentSessions {
                     spentUntil = { of -> spentUntil(of) },
                     resumesAfterReset = { of -> resumesAfterReset(of) },
                     onExited = { ended -> close(ended.sessionId) },
+                    messages = row.messagesOthers,
                 ),
             )
         }
@@ -307,6 +314,7 @@ class AgentSessions {
             resumesAfterReset = { of -> resumesAfterReset(of) },
             onExited = { ended -> close(ended.sessionId) },
             adoption = record to adopted,
+            messages = record.messagesOthers,
         )
         // What the run was doing comes back with it; read it now rather than at the next title.
         session.refreshActivity(session.run.tracker)

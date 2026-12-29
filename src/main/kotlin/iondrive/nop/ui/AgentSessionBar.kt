@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.Canvas
 import iondrive.nop.ShortPath
 import iondrive.nop.agent.Account
+import iondrive.nop.agent.AgentMessages
 import iondrive.nop.agent.AgentSession
 import iondrive.nop.agent.HandoverDraft
 import iondrive.nop.agent.LocalModel
@@ -291,7 +292,10 @@ fun AgentSessionBar(
                         modelsFor = modelsFor,
                         actionLabel = "Hand over",
                         privateOnly = session.isPrivate,
-                        onHandOver = { target, isPrivate -> run.barDraft = session.handoverDraft(target, isPrivate) },
+                        messages = AgentMessages.maySend(session),
+                        onHandOver = { target, isPrivate, messages ->
+                            run.barDraft = session.handoverDraft(target, isPrivate).copy(messages = messages)
+                        },
                         onUpdateAccount = onUpdateAccount,
                     )
                 }

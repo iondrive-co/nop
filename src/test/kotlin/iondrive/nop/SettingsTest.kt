@@ -794,6 +794,7 @@ class SettingsTest {
                 title = "parser rewrite",
                 titleIsUsers = true,
                 baselineSha = "0123456789abcdef0123456789abcdef01234567",
+                messagesOthers = false,
             ),
             Settings.OpenAgent(
                 sessionId = "nop-2",
@@ -804,6 +805,7 @@ class SettingsTest {
                 titleIsUsers = false,
                 authorizedModel = "model-orchid",
                 authorizedReasoning = "high",
+                messagesOthers = true,
             ),
         )
         Settings.saveOpenAgents(project, agents)

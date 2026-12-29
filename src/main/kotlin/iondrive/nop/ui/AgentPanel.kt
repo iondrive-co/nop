@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import iondrive.nop.agent.Account
+import iondrive.nop.agent.AgentMessages
 import iondrive.nop.agent.AgentSessions
 import iondrive.nop.agent.Handoff
 import iondrive.nop.agent.PastSession
@@ -39,7 +40,7 @@ fun AgentPanel(
     modelsFor: (Account) -> List<String> = { it.provider.fallbackModels },
     onUpdateAccount: ((Account) -> Unit)? = null,
     onRemoveAccount: ((Account) -> Unit)? = null,
-    onLaunch: (Account, isPrivate: Boolean) -> Unit,
+    onLaunch: (Account, isPrivate: Boolean, messages: Boolean?) -> Unit,
     onReopen: (PastSession) -> Unit,
     onSettings: () -> Unit,
 ) {
@@ -62,6 +63,7 @@ fun AgentPanel(
             modelsFor = modelsFor,
             onUpdateAccount = onUpdateAccount,
             onRemoveAccount = onRemoveAccount,
+            messages = AgentMessages.autoDelivers(projectDir.toFile()),
             onLaunch = onLaunch,
             onReopen = onReopen,
             onSettings = onSettings,

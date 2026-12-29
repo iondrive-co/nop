@@ -53,6 +53,8 @@ data class HandoverDraft(
     val prompt: String,
     /** Whether [target] carries on in a private session. See [PrivateRun]. */
     val isPrivate: Boolean = false,
+    /** Whether the tab may message others from here on, or null to leave that as it is. See [AgentMessages.maySend]. */
+    val messages: Boolean? = null,
 )
 
 data class ResumeWait(val account: String, val kind: String, val resumeAt: Instant, val resetKnown: Boolean)
@@ -259,6 +261,8 @@ class AgentSession(
      * ordinary one. The session closes it.
      */
     private val privateRun: PrivateRun? = null,
+    /** Whether the user lets this tab message others. See [messagesOthers]. */
+    messages: Boolean? = null,
 ) : TerminalTab {
 
     val isPrivate: Boolean get() = privateRun != null
@@ -276,6 +280,15 @@ class AgentSession(
      * while the rest of this class is still being built.
      */
     val agentTicket: String = adoption?.first?.ticket ?: AgentSocket.newTicket()
+
+    /**
+     * Whether the user lets this tab message others, or null while they have not chosen for it and it
+     * follows its project's setting: see [AgentMessages.maySend]. The tab's rather than its run's, so a
+     * handover to another account or CLI keeps it. Declared ahead of [run] as [agentTicket] is: the
+     * first run is told how to message others only when it may.
+     */
+    var messagesOthers: Boolean? by mutableStateOf(messages)
+        internal set
 
     /** The id other agents address this tab by: the start of [sessionId], which names its log files too. */
     val shortId: String get() = sessionId.take(8)
@@ -954,6 +967,8 @@ class AgentSession(
                     if (transcriptDrained) outgoing.follower = null
                     if (!outgoing.session.running) endRun(reason)
                     val written = prepared.getOrThrow()
+                    // Before the new CLI starts, which is told what this says.
+                    draft?.messages?.let { AgentMessages.setMaySend(this, it) }
                     val seed = draft?.prompt
                         ?.replace(draft.path.toAbsolutePath().toString(), written.path.toAbsolutePath().toString())
                         ?.takeIf { it.isNotBlank() }
@@ -1269,6 +1284,7 @@ class AgentSession(
             authorizedModel = run.modelAuthorization.choice?.model.orEmpty(),
             authorizedReasoning = run.modelAuthorization.choice?.reasoning.orEmpty(),
             pendingStart = if (native.isEmpty()) run.startupPrompt.orEmpty() else null,
+            messagesOthers = messagesOthers,
         )
     }
 
@@ -1353,6 +1369,7 @@ class AgentSession(
             authorizedModel = current.modelAuthorization.choice?.model,
             authorizedReasoning = current.modelAuthorization.choice?.reasoning,
             startupPrompt = current.startupPrompt,
+            messagesOthers = messagesOthers,
         )
         return record to pty
     }
@@ -1523,11 +1540,12 @@ class AgentSession(
         } else {
             // The MCP servers the user's own CLI would have, which the account's isolated home hides.
             val mcp = McpServers.prepare(account, projectDir)
-            Spawn.command(account, projectDir, seed, resumeId, mcp).also {
+            val messages = AgentMessages.maySend(this)
+            Spawn.command(account, projectDir, seed, resumeId, mcp, messages = messages).also {
                 // The vendor's TUI decides whether to run its first-run flow from its own config, not
                 // from whether it has a token — so an account inherited with a perfectly good login
                 // would be asked to sign in again. See VendorConfig.
-                VendorConfig.prepareForInteractive(account)
+                VendorConfig.prepareForInteractive(account, messages = messages)
                 // The hook that keeps the user's addresses out of what the agent sends. See AddressGuard.
                 AddressGuard.prepare(account)
                 // Every run is told to read the memory first, so it has to be there to read.

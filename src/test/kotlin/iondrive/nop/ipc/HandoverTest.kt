@@ -50,6 +50,7 @@ class HandoverTest {
         title = "Restart test",
         titleIsUsers = true,
         ticket = "ticket-$id",
+        messagesOthers = true,
         selected = true,
         inbox = listOf(
             Handover.HeldRecord(
@@ -80,6 +81,7 @@ class HandoverTest {
             assertEquals(42L, rec.transcriptOffset)
             assertEquals(mapOf("call-1" to "AskUserQuestion"), rec.tracker.openCalls)
             assertEquals(record("a1").inbox, rec.inbox, "a message still waiting to go in goes across with its tab")
+            assertEquals(true, rec.messagesOthers, "and so does whether the user lets it message others")
             assertTrue(rec.draftPending)
             assertEquals("what it showed", String(adopted.replay))
             assertEquals(100 to 30, adopted.columns to adopted.rows)

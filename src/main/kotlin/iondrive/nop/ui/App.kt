@@ -2247,7 +2247,7 @@ fun App(
                                                             scope.launch { withContext(Dispatchers.IO) { Accounts.save(next) } }
                                                         }
                                                     },
-                                                    onLaunch = launch@{ account, isPrivate ->
+                                                    onLaunch = launch@{ account, isPrivate, messages ->
                                                         // Until the remote has said which machine holds
                                                         // the project, the tabs here are not settled.
                                                         if (!agentReady) {
@@ -2262,6 +2262,7 @@ fun App(
                                                                 account,
                                                                 baselineSha = repo?.headSha(),
                                                                 isPrivate = isPrivate,
+                                                                messages = messages,
                                                             )
                                                         }.onSuccess { showSession(ToolTab.Agent) }
                                                             .onFailure { Log.error("could not start a session on ${account.name}", it) }
@@ -2563,8 +2564,7 @@ fun App(
             val config = agentConfig ?: AgentConfig()
             AccountsDialog(
                 config = config,
-                project = projectPath.toFile(),
-                syncRoot = rootPath.toFile(),
+                project = rootPath.toFile(),
                 readings = agentUsage,
                 onReading = { account, reading -> agentUsage[account.name] = reading },
                 modelsFor = { account ->

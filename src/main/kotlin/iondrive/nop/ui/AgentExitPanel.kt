@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import iondrive.nop.agent.Account
+import iondrive.nop.agent.AgentMessages
 import iondrive.nop.agent.AgentSession
 import iondrive.nop.agent.EndReason
 import iondrive.nop.agent.HandoverDraft
@@ -161,7 +162,10 @@ fun AgentExitPanel(
                     modelsFor = modelsFor,
                     actionLabel = "Switch",
                     privateOnly = session.isPrivate,
-                    onHandOver = { target, isPrivate -> run.exitDraft = session.handoverDraft(target, isPrivate) },
+                    messages = AgentMessages.maySend(session),
+                    onHandOver = { target, isPrivate, messages ->
+                        run.exitDraft = session.handoverDraft(target, isPrivate).copy(messages = messages)
+                    },
                     onUpdateAccount = onUpdateAccount,
                 )
             }
@@ -232,7 +236,10 @@ fun AgentQuotaPanel(
                     modelsFor = modelsFor,
                     actionLabel = "Switch",
                     privateOnly = session.isPrivate,
-                    onHandOver = { target, isPrivate -> run.exitDraft = session.handoverDraft(target, isPrivate) },
+                    messages = AgentMessages.maySend(session),
+                    onHandOver = { target, isPrivate, messages ->
+                        run.exitDraft = session.handoverDraft(target, isPrivate).copy(messages = messages)
+                    },
                     onUpdateAccount = onUpdateAccount,
                 )
             }
