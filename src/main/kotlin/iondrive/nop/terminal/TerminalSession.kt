@@ -1097,6 +1097,7 @@ class TerminalSession private constructor(
             TerminalSession(
                 title = "Term",
                 command = if (isWindows) listOf("cmd.exe") else listOf(loginShell()),
+                env = if (isWindows) emptyMap() else promptClock(loginShell(), System.getenv("PROMPT_COMMAND")),
                 workingDir = dir,
                 isLauncher = false,
                 adopted = adopted,
@@ -1160,6 +1161,19 @@ class TerminalSession private constructor(
                     Pty::class.java.getDeclaredMethod("breakRead").apply { isAccessible = true }.invoke(proc.pty)
                 }.onFailure { Log.warn("could not wake the reader of terminal ${proc.pid()}: $it") }
             }
+        }
+
+        /**
+         * Puts a dim `HH:MM` in front of bash's prompt, so the scrollback says when things were done.
+         *
+         * PROMPT_COMMAND rather than PS1, because the user's bashrc sets PS1 after the environment is
+         * read. It runs before every prompt, so it has to leave alone a prompt that already has the
+         * time, whether from the last run or from the user. A PROMPT_COMMAND nop [inherited] is kept.
+         */
+        internal fun promptClock(shell: String, inherited: String?): Map<String, String> {
+            if (File(shell).name != "bash") return emptyMap()
+            val clock = """[[ ${'$'}PS1 == *'\A'* ]] || PS1='\[\e[90m\]\A\[\e[0m\] '"${'$'}PS1""""
+            return mapOf("PROMPT_COMMAND" to listOfNotNull(inherited?.takeIf { it.isNotBlank() }, clock).joinToString("\n"))
         }
 
         private fun loginShell(): String =
