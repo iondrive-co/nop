@@ -86,9 +86,8 @@ class PrivateRun private constructor(val dir: Path) : AutoCloseable {
     fun account(account: Account): Account {
         val home = homes.getOrPut(account.name) { OwnerOnly.directory(dir.resolve("home-${homes.size + 1}")) }
         val own = account.copy(home = home.toString())
-        fun credentials(of: Account) = if (of.usePi) Pi.credentials(of.homePath) else of.credentialFile
-        if (account.provider != Provider.Local && Files.isRegularFile(credentials(account))) {
-            signIns.computeIfAbsent(credentials(account).toString()) { SignIn(credentials(account), credentials(own)) }.sync()
+        if (account.provider != Provider.Local && Files.isRegularFile(account.credentialFile)) {
+            signIns.computeIfAbsent(account.credentialFile.toString()) { SignIn(account.credentialFile, own.credentialFile) }.sync()
             if (signIns.size == 1) keepSignedIn()
         }
         return own

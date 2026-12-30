@@ -958,7 +958,7 @@ class AgentSession(
             val prepared = runCatching {
                 if (target.usePi) {
                     check(CliTools.locatePi() != null) { "Pi is not installed." }
-                    check(target.provider == Provider.Local || Pi.signedIn(target)) { "Sign in to Pi on ${target.name} first." }
+                    if (target.provider == Provider.OpenAI) Pi.requireCodexLogin(target)
                 }
                 outgoing.session.killAndWait()
                 outgoing.follower?.stop()
@@ -1600,8 +1600,10 @@ class AgentSession(
             nopPrompts = NOP_PROMPTS,
             clearsStartUpdates = account.provider == Provider.Antigravity,
             screenClearsStartUpdates = account.usesCodex,
-            prepareCommand = if (carried == null && (account.provider == Provider.Local || privateRun != null)) {
+            prepareCommand = if (carried == null && (account.usePi || account.provider == Provider.Local || privateRun != null)) {
                 {
+                    // A resume can bypass the card, including after logout on this machine.
+                    if (account.usePi && account.provider == Provider.OpenAI) Pi.requireCodexLogin(account)
                     val ready = if (account.provider == Provider.Local) LocalModel.prepare(own, command, projectDir, isPrivate) else command
                     privateRun?.wrap(ready, account, projectDir) ?: ready
                 }

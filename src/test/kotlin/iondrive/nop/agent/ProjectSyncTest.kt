@@ -526,14 +526,14 @@ class ProjectSyncTest {
         Settings.saveOpenAgents(source.root, listOf(row))
         write(source.log("spruce"), source.started() + runStarted("openai", source.codex.name, id))
         write(Pi.transcript(source.codex.homePath, id), "sample conversation")
-        write(Pi.credentials(source.codex.homePath), "sign-in")
+        write(source.codex.credentialFile, "sign-in")
         source.files.stage()
         val out = source.files.outDir
         assertFalse(files(out).any { "auth.json" in it })
         out.toFile().copyRecursively(target.files.inDir.toFile(), overwrite = true)
         assertEquals(1, target.files.place().rows)
         assertEquals("sample conversation", Files.readString(Pi.transcript(target.codex.homePath, id)))
-        assertFalse(Files.exists(Pi.credentials(target.codex.homePath)))
+        assertFalse(Files.exists(target.codex.credentialFile))
     }
 
     @Test

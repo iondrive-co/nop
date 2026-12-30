@@ -32,16 +32,30 @@ internal object Pi {
         return home.resolve(SESSIONS).resolve("$id.jsonl")
     }
 
-    fun credentials(home: Path): Path = home.resolve(".pi/agent/auth.json")
-
-    fun signedIn(account: Account): Boolean = runCatching {
-        Json.parseToJsonElement(Files.readString(credentials(account.homePath))).obj()
-            ?.get(CODEX).obj()?.get("type").str() == "oauth"
-    }.getOrDefault(false)
-
+    // A separate profile ignores any login from an older Pi run. Only the selected
+    // native Codex home supplies credentials, including after a resume or handover.
     private fun profile(account: Account, id: String): Path =
         if (account.provider == Provider.Local) account.homePath.resolve(".pi/local").resolve(id)
-        else credentials(account.homePath).parent
+        else account.homePath.resolve(".pi/nop-codex")
+
+    fun signedIn(account: Account): Boolean = runCatching {
+        val tokens = Json.parseToJsonElement(Files.readString(account.credentialFile)).obj()
+            ?.get("tokens").obj() ?: return false
+        !tokens["account_id"].str().isNullOrBlank() && !tokens["access_token"].str().isNullOrBlank()
+    }.getOrDefault(false)
+
+    fun requireCodexLogin(account: Account) {
+        check(signedIn(account)) { "Sign in to Codex with ChatGPT for ${account.name} in Agent settings first." }
+    }
+
+    private fun codexExtension(home: Path): Path {
+        val file = home.resolve(".pi/nop-codex.mjs")
+        val source = checkNotNull(javaClass.getResourceAsStream("/iondrive/nop/agent/pi-codex.mjs"))
+            .bufferedReader().use { it.readText() }
+        val cli = CliTools.locate(Provider.OpenAI)?.toString() ?: "codex"
+        AddressGuard.writeIfChanged(file, source.replace("\"@@CODEX@@\"", JsonPrimitive(cli).toString()), "rw-------")
+        return file
+    }
 
     private fun extension(root: Path) = root.resolve("bin/nop-pi.mjs")
 
@@ -61,6 +75,7 @@ internal object Pi {
             addAll(listOf("--session-dir", file.parent.toString(), "--session", file.toString()))
             addAll(listOf("--tui-mode", "regular"))
             if (account.provider == Provider.OpenAI) {
+                addAll(listOf("--extension", codexExtension(account.homePath).toString()))
                 val model = account.model?.takeUnless { it.isBlank() || it == DEFAULT_CHOICE }
                 if (model == null) addAll(listOf("--models", "$CODEX/*"))
                 else addAll(listOf("--provider", CODEX, "--model", model))

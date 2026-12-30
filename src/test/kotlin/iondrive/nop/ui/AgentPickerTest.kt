@@ -14,7 +14,6 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.Density
 import iondrive.nop.agent.Account
-import iondrive.nop.agent.Pi
 import iondrive.nop.agent.UsageReading
 import iondrive.nop.agent.PrivateRun
 import iondrive.nop.agent.Provider
@@ -167,9 +166,9 @@ class AgentPickerTest {
     fun `Pi is an opt-in launch choice only for Codex and local cards`() {
         for (handover in listOf(false, true)) for (provider in Provider.entries) {
             val account = Account("alpha", provider, home.resolve(provider.id).toString())
-            val auth = Pi.credentials(account.homePath)
+            val auth = account.credentialFile
             Files.createDirectories(auth.parent)
-            Files.writeString(auth, """{"openai-codex":{"type":"oauth"}}""")
+            Files.writeString(auth, """{"tokens":{"account_id":"birch","access_token":"example"}}""")
             val readings = mapOf(account.name to UsageReading(null, null, java.time.Instant.now()))
             Picker(listOf(account), handover, readings = readings).use { picker ->
                 picker.settle()
@@ -187,16 +186,22 @@ class AgentPickerTest {
     }
 
     @Test
-    fun `a Codex handover needs a Pi sign-in only when Pi is checked`() {
-        Picker(listOf(accounts.last().copy(home = home.toString())), handover = true).use { picker ->
-            picker.settle()
-            picker.click(picker.nodes("Use Pi").single())
-            assertTrue(picker.shows("Start a regular Pi session"))
-            picker.click(picker.nodes("Hand over").single())
-            assertTrue(picker.launched.isEmpty())
-            picker.click(picker.nodes("Use Pi").single())
-            picker.click(picker.nodes("Hand over").single())
-            assertTrue(!picker.launched.single().usePi)
+    fun `a separate Pi login cannot stand in for the selected Codex login`() {
+        val old = home.resolve(".pi/agent/auth.json")
+        Files.createDirectories(old.parent)
+        Files.writeString(old, """{"openai-codex":{"type":"oauth","accountId":"other"}}""")
+        for (handover in listOf(false, true)) {
+            val action = if (handover) "Hand over" else "Start"
+            Picker(listOf(accounts.last().copy(home = home.toString())), handover).use { picker ->
+                picker.settle()
+                picker.click(picker.nodes("Use Pi").single())
+                assertTrue(picker.shows("Sign in to Codex with ChatGPT"))
+                picker.click(picker.nodes(action).single())
+                assertTrue(picker.launched.isEmpty())
+                picker.click(picker.nodes("Use Pi").single())
+                picker.click(picker.nodes(action).single())
+                assertTrue(!picker.launched.single().usePi)
+            }
         }
     }
 

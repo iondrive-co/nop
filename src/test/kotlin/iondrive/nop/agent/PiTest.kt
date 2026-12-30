@@ -34,10 +34,62 @@ class PiTest {
         assertEquals(listOf("--provider", "openai-codex", "--model", "code-model", "--thinking", "medium"),
             launch.argv.dropWhile { it != "--provider" }.take(6))
         assertEquals(mapOf("HOME" to codex.home), launch.env)
-        assertTrue(codex.homePath.resolve(".pi/agent").toString() in launch.argv)
+        assertTrue(codex.homePath.resolve(".pi/nop-codex").toString() in launch.argv)
         assertFalse("--system-prompt" in launch.argv || "--append-system-prompt" in launch.argv)
         assertFalse(Pi.owns("pi-../../outside"))
         assertFailsWith<IllegalArgumentException> { Spawn.command(codex, dir.toFile(), resumeId = "other") }
+    }
+
+    @Test
+    fun `Pi follows a native token renewal but refuses another workspace or member`() {
+        val node = System.getenv("PATH").orEmpty().split(java.io.File.pathSeparator)
+            .map { Path.of(it, "node") }.firstOrNull { Files.isExecutable(it) }
+        org.junit.jupiter.api.Assumptions.assumeTrue(node != null, "requires Node for the Pi extension")
+        val account = account(Provider.OpenAI)
+        val cmd = Spawn.command(account, dir.toFile())
+        val extension = Path.of(cmd.argv[cmd.argv.indexOf("--extension") + 1])
+        // Only the Pi registration interface is needed. No package download or network calls.
+        val stub = Files.createDirectories(dir.resolve("node_modules/@earendil-works/pi-ai"))
+        Files.writeString(stub.resolve("package.json"), """{"exports":{"./providers/all":"./index.mjs"}}""")
+        Files.writeString(stub.resolve("index.mjs"), """
+            export function builtinProviders() { return [{id:"openai-codex", auth:{oauth:{}}}] }
+        """.trimIndent())
+        val scenario = dir.resolve("check.mjs")
+        Files.writeString(scenario, """
+            import assert from "node:assert/strict"
+            import { mkdirSync, writeFileSync, unlinkSync } from "node:fs"
+            import install from "./profile/.pi/nop-codex.mjs"
+            const file = ".codex/auth.json"
+            mkdirSync(".codex")
+            function login(account, user, generation) {
+                const claims = {exp: Math.floor(Date.now()/1000)+3600, generation,
+                    "https://api.openai.com/auth": {chatgpt_account_id:account, chatgpt_user_id:user}}
+                const token = "test." + Buffer.from(JSON.stringify(claims)).toString("base64url") + ".demo"
+                writeFileSync(file, JSON.stringify({tokens:{account_id:account, access_token:token}}))
+                return token
+            }
+            const first = login("orchard","rose",1)
+            let provider
+            install({registerProvider(p) { provider=p }})
+            assert.equal(provider.id, "openai-codex")
+            assert.equal(provider.auth.oauth, undefined)
+            const api = provider.auth.apiKey
+            assert.equal(api.login, undefined)
+            assert.equal((await api.resolve()).auth.apiKey, first)
+            const second = login("orchard","rose",2)
+            assert.equal((await api.resolve()).auth.apiKey, second)
+            login("orchard","violet",3)
+            await assert.rejects(api.resolve(), /account changed/)
+            login("garden","rose",4)
+            await assert.rejects(api.resolve(), /account changed/)
+            unlinkSync(file)
+            await assert.rejects(api.resolve(), /Sign in to Codex/)
+        """.trimIndent())
+        assertTrue(Files.isRegularFile(extension))
+        val process = ProcessBuilder(node.toString(), scenario.toString()).directory(account.homePath.toFile())
+            .apply { environment().putAll(cmd.env) }.redirectErrorStream(true).start()
+        assertTrue(process.waitFor(15, TimeUnit.SECONDS))
+        assertEquals(0, process.exitValue(), process.inputStream.bufferedReader().readText())
     }
 
     @Test
@@ -112,9 +164,9 @@ class PiTest {
             Files.writeString(bin.resolve("pi"), "#!/bin/sh\nexit 0\n").toFile().setExecutable(true)
             System.setProperty("user.home", dir.toString())
             val target = account(Provider.OpenAI)
-            val auth = Pi.credentials(target.homePath)
+            val auth = target.credentialFile
             Files.createDirectories(auth.parent)
-            Files.writeString(auth, """{"openai-codex":{"type":"oauth"}}""")
+            Files.writeString(auth, """{"tokens":{"account_id":"alpine","access_token":"example"}}""")
             val other = Account("pine", Provider.Anthropic, dir.resolve("pine").toString())
             val tab = state.open(dir.toFile(), other)
             val draft = tab.handoverDraft(target).copy(prompt = "Check the drawings.")

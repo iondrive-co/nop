@@ -168,7 +168,6 @@ fun HandoverProviderList(
                     },
                     actionLabel = actionLabel,
                     onAction = { pi -> onHandOver(target().copy(usePi = pi), isPrivate, messagesOverride) },
-                    handover = true,
                     messages = messagesOverride ?: messages,
                     onSelectMessages = { chosen ->
                         messagesOverride = chosen
@@ -213,7 +212,6 @@ fun HandoverProviderCard(
     onToggleDropdown: (AgentChoice) -> Unit,
     actionLabel: String,
     onAction: (usePi: Boolean) -> Unit,
-    handover: Boolean = false,
     modifier: Modifier = Modifier,
     /** The usage beside the name, or empty for none. */
     usage: String = if (account.provider == Provider.Local) localModelStatus(reading) else usageDescription(reading),
@@ -294,8 +292,7 @@ fun HandoverProviderCard(
         }
         if (isCliInstalled && needsLogin) {
             Text(
-                if (handover || isPrivate) "Start a regular Pi session on this account and run /login openai-codex first."
-                else "In Pi, run /login openai-codex and sign in with this account.",
+                "Sign in to Codex with ChatGPT for ${account.name} in Agent settings first.",
                 color = AgentMuted,
             )
         }
@@ -355,7 +352,7 @@ fun HandoverProviderCard(
             PrivateChoice(isPrivate, onPrivateChange, enabled = isCliInstalled, privateHint, Modifier.align(Alignment.CenterVertically))
             OutlinedButton(
                 onClick = { onAction(usePi) },
-                enabled = isCliInstalled && canAct && !(needsLogin && (handover || isPrivate)),
+                enabled = isCliInstalled && canAct && !needsLogin,
             ) {
                 Text(actionLabel)
             }
