@@ -156,6 +156,36 @@ private fun rememberSpinTurn(): Float {
     return step * 360f / SPIN_STEPS
 }
 
+/** The turning arc that says something is being worked on. */
+@Composable
+internal fun WorkingArc(size: Dp, color: Color) {
+    val turn = rememberSpinTurn()
+    Canvas(Modifier.size(size)) {
+        val stroke = 1.8.dp.toPx()
+        val inset = stroke / 2
+        rotate(turn) {
+            drawArc(
+                color = color.copy(alpha = 0.25f),
+                startAngle = 0f,
+                sweepAngle = 360f,
+                useCenter = false,
+                topLeft = Offset(inset, inset),
+                size = Size(this.size.width - stroke, this.size.height - stroke),
+                style = Stroke(stroke),
+            )
+            drawArc(
+                color = color,
+                startAngle = 0f,
+                sweepAngle = 110f,
+                useCenter = false,
+                topLeft = Offset(inset, inset),
+                size = Size(this.size.width - stroke, this.size.height - stroke),
+                style = Stroke(stroke, cap = StrokeCap.Round),
+            )
+        }
+    }
+}
+
 /**
  * The mark an agent tab carries in front of its name, saying what the session is doing.
  *
@@ -206,33 +236,7 @@ internal fun AgentStatusMark(
         contentAlignment = Alignment.Center,
     ) {
         when (activity) {
-            Activity.Working -> {
-                val turn = rememberSpinTurn()
-                Canvas(Modifier.size(size * 0.8f)) {
-                    val stroke = 1.8.dp.toPx()
-                    val inset = stroke / 2
-                    rotate(turn) {
-                        drawArc(
-                            color = colors.working.copy(alpha = 0.25f),
-                            startAngle = 0f,
-                            sweepAngle = 360f,
-                            useCenter = false,
-                            topLeft = Offset(inset, inset),
-                            size = Size(this.size.width - stroke, this.size.height - stroke),
-                            style = Stroke(stroke),
-                        )
-                        drawArc(
-                            color = colors.working,
-                            startAngle = 0f,
-                            sweepAngle = 110f,
-                            useCenter = false,
-                            topLeft = Offset(inset, inset),
-                            size = Size(this.size.width - stroke, this.size.height - stroke),
-                            style = Stroke(stroke, cap = StrokeCap.Round),
-                        )
-                    }
-                }
-            }
+            Activity.Working -> WorkingArc(size * 0.8f, colors.working)
 
             Activity.Asking -> Box(contentAlignment = Alignment.Center) {
                 Canvas(Modifier.size(size)) { drawCircle(colors.asking) }

@@ -94,4 +94,15 @@ class UpdateUiTest {
         }
         assertTrue("25%" in updateStatusLine(SelfUpdate.Status.Downloading(Version(9, 9, 9), 50, 200)))
     }
+
+    @Test
+    fun `the update badge says that clicking it updates, unless it cannot`() {
+        val ready = SelfUpdate.Status.Ready(Version(9, 9, 9), atRestart = true)
+
+        assertTrue(updateBadgeTooltip(ready, handover = true).startsWith("Click to restart nop and update to 9.9.9."))
+        assertTrue("keep running" in updateBadgeTooltip(ready, handover = true))
+        assertTrue("keep running" !in updateBadgeTooltip(ready, handover = false))
+        val later = updateBadgeTooltip(ready.copy(atRestart = false), handover = true)
+        assertTrue("Click for details" in later && "Click to restart" !in later, later)
+    }
 }

@@ -59,6 +59,16 @@ internal fun updateStatusLine(
     is SelfUpdate.Status.Failed -> "The last check failed: ${status.reason}."
 }
 
+/** The "Update to" badge's tooltip: what clicking it does, which is only an update when a restart starts one. */
+internal fun updateBadgeTooltip(
+    ready: SelfUpdate.Status.Ready,
+    handover: Boolean = iondrive.nop.ipc.Handover.supported,
+): String = when {
+    !ready.atRestart -> "${updateStatusLine(ready, handover)} Click for details."
+    handover -> "Click to restart nop and update to ${ready.version}. The agents and terminals keep running through it."
+    else -> "Click to restart nop and update to ${ready.version}."
+}
+
 /** That an update did not start, why, and whether nop starts it again. */
 internal fun rolledBackLine(back: SelfUpdate.RolledBack): String =
     "${back.version} was installed and did not start, so this is the version before it. Why: ${back.reason}. " +
@@ -76,7 +86,7 @@ internal fun rolledBackLine(back: SelfUpdate.RolledBack): String =
 @Composable
 internal fun VersionLabel(onClick: () -> Unit, height: Dp) {
     val tint = if (org.jetbrains.jewel.foundation.theme.JewelTheme.isDark) ProjectIconTintDark else ProjectIconTintLight
-    Tooltip(tooltip = { Text("nop ${SelfUpdate.label} — ${updateStatusLine(SelfUpdate.status)}") }) {
+    Tooltip(tooltip = { Text("nop ${SelfUpdate.label} — ${updateStatusLine(SelfUpdate.status)} Click for update settings.") }) {
         Row(
             modifier = Modifier.height(height).clickable(onClick = onClick).padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -113,7 +123,7 @@ internal fun UpdateBadge(onRestart: () -> Unit, onDetails: () -> Unit, height: D
         return
     }
     val ready = SelfUpdate.status as? SelfUpdate.Status.Ready ?: return
-    Tooltip(tooltip = { Text(updateStatusLine(ready)) }) {
+    Tooltip(tooltip = { Text(updateBadgeTooltip(ready)) }) {
         Row(
             modifier = Modifier
                 .height(height)

@@ -55,28 +55,22 @@ class AgentUpdateButtonTest {
     }
 
     @Test
-    fun `tooltip summarizes idle, updating, and completed outcomes`() {
-        assertTrue("Update agents" in agentUpdateTooltip(CliUpdates.Status.Idle))
-        assertTrue("Checking" in agentUpdateTooltip(CliUpdates.Status.Updating()))
-        assertTrue("Updating Codex" in agentUpdateTooltip(CliUpdates.Status.Updating(Provider.OpenAI)))
-        assertTrue("Refreshing" in agentUpdateTooltip(CliUpdates.Status.Updating(refreshingModels = true)))
-        assertTrue("No updatable" in agentUpdateTooltip(CliUpdates.Status.Done(emptyList())))
+    fun `tooltip says what the button does, not what the updaters printed`() {
+        fun done(vararg outcomes: Pair<Provider, CliUpdates.Outcome>) =
+            CliUpdates.Status.Done(outcomes.map { (provider, outcome) -> CliUpdates.ProviderResult(provider, outcome) })
+        val worked = CliUpdates.Outcome(true, "exit 0: ==> Updating\nSample CLI installed.")
+        val broke = CliUpdates.Outcome(false, "exit 5: update unavailable")
 
-        val done = CliUpdates.Status.Done(
-            listOf(
-                CliUpdates.ProviderResult(
-                    Provider.OpenAI,
-                    CliUpdates.Outcome(true, "exit 0: ==> Updating\nCodex CLI 0.169.1 installed successfully."),
-                ),
-                CliUpdates.ProviderResult(
-                    Provider.Anthropic,
-                    CliUpdates.Outcome(false, "exit 5: update unavailable"),
-                ),
-            ),
+        assertEquals("Update agents", agentUpdateTooltip(CliUpdates.Status.Idle))
+        assertEquals("Update agents", agentUpdateTooltip(done()))
+        assertEquals("Update agents", agentUpdateTooltip(done(Provider.OpenAI to worked)))
+        assertEquals(
+            "Update agents (Claude Code failed last time)",
+            agentUpdateTooltip(done(Provider.OpenAI to worked, Provider.Anthropic to broke)),
         )
-        val tip = agentUpdateTooltip(done)
-        assertTrue("Codex: Codex CLI 0.169.1 installed successfully." in tip, tip)
-        assertTrue("Claude Code: exit 5: update unavailable" in tip, tip)
+        assertEquals("Updating agents…", agentUpdateTooltip(CliUpdates.Status.Updating()))
+        assertEquals("Updating Codex…", agentUpdateTooltip(CliUpdates.Status.Updating(Provider.OpenAI)))
+        assertEquals("Refreshing model lists…", agentUpdateTooltip(CliUpdates.Status.Updating(refreshingModels = true)))
     }
 
     @Test
@@ -84,10 +78,11 @@ class AgentUpdateButtonTest {
         var clicks = 0
         var status by mutableStateOf<CliUpdates.Status>(CliUpdates.Status.Idle)
         var buttonCenter = Offset.Zero
+        var buttonWidth = 0f
         var themeCenter = Offset.Zero
 
         val scene = onEdt {
-            ImageComposeScene(160, 40, Density(1f)) {
+            ImageComposeScene(240, 40, Density(1f)) {
                 IntUiTheme(isDark = false) {
                     Row {
                         ThemeToggleButton(
@@ -100,7 +95,10 @@ class AgentUpdateButtonTest {
                             status = status,
                             onUpdate = { clicks++ },
                             modifier = androidx.compose.ui.Modifier.onGloballyPositioned {
-                                buttonCenter = it.boundsInRoot().center
+                                // The icon's own middle: the progress text widens the button to its right.
+                                val bounds = it.boundsInRoot()
+                                if (buttonWidth == 0f) buttonCenter = bounds.center
+                                buttonWidth = bounds.width
                             },
                         )
                     }
@@ -139,8 +137,10 @@ class AgentUpdateButtonTest {
             click(buttonCenter)
             assertEquals(1, clicks)
 
+            val idleWidth = buttonWidth
             onEdt { status = CliUpdates.Status.Updating(Provider.OpenAI) }
             val updatingImage = render()
+            assertTrue(buttonWidth > idleWidth + 30, "what is being updated is not written beside the icon")
             assertTrue(updatingImage.countColor(AgentStatusColors(isDark = false).working.toArgb()) > 10)
             click(buttonCenter)
             assertEquals(1, clicks, "clicks while updating should be ignored")
