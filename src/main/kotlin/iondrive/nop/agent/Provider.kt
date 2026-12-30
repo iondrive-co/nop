@@ -38,6 +38,8 @@ enum class Provider(
     Local("local", "Local model", "claude"),
     ;
 
+    val supportsPi: Boolean get() = this == OpenAI || this == Local
+
     val usesClaude: Boolean get() = this == Anthropic || this == Local
 
     /**

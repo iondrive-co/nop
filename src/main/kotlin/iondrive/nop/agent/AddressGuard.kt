@@ -99,6 +99,7 @@ internal object AddressGuard {
         python: String? = python(),
     ) {
         val accounts = only?.let(::listOf) ?: config.accounts
+        if (only?.usePi == true && python != null) Pi.writeExtension(root, python)
         val command = python?.let {
             writeScript(root, configRoot, it)
             writeIfChanged(addressesFile(root), addressesJson(addresses(config.accounts, userHome)), "rw-------")
@@ -114,6 +115,7 @@ internal object AddressGuard {
         }
         if (command == null) Log.warn("address guard: no python3, so no account gets the hook")
         for (account in accounts) {
+            if (account.usePi) continue
             runCatching { hook(account, command, question, activity) }
                 .onFailure { Log.warn("address guard: could not hook ${account.name}: $it") }
         }

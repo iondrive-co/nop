@@ -671,7 +671,7 @@ class EventLog private constructor(val file: Path) : AutoCloseable {
 
         /** Whether [run] was following a Claude transcript that something other than the TUI wrote. */
         private fun headless(run: AgentEvent.RunStarted, followed: Path): Boolean =
-            Provider.byId(run.provider)?.usesClaude == true && ClaudeTailer.writtenOutsideTui(followed)
+            !Pi.owns(run.nativeSessionId) && Provider.byId(run.provider)?.usesClaude == true && ClaudeTailer.writtenOutsideTui(followed)
 
         /**
          * The conversation nop spawned [run] on, for a run that ended up following a headless one:

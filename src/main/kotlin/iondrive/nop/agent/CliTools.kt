@@ -24,8 +24,12 @@ object CliTools {
      * usually started from a desktop launcher: the shell's PATH — where `~/.local/bin` and any
      * node version manager's shims live — is precisely what a `.desktop` Exec= does not inherit.
      */
-    fun locate(provider: Provider): Path? {
-        val name = provider.binary
+    fun locate(provider: Provider): Path? = locate(provider.binary)
+
+    /** A nop-specific install can coexist with a shell launcher that forces a shared Pi profile. */
+    fun locatePi(): Path? = Accounts.dataRoot().resolve("pi/bin/pi").takeIf { it.toFile().canExecute() } ?: locate("pi")
+
+    private fun locate(name: String): Path? {
         val onPath = System.getenv("PATH").orEmpty()
             .split(File.pathSeparator)
             .asSequence()

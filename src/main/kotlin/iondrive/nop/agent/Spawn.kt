@@ -46,7 +46,9 @@ object Spawn {
         isPrivate: Boolean = false,
         /** Whether the tab may message the others, and so is told how. See [AgentMessages.maySend]. */
         messages: Boolean = false,
-    ): AgentCommand = when (account.provider) {
+    ): AgentCommand = if (account.usePi) {
+        Pi.command(account, seed, resumeId, isPrivate)
+    } else when (account.provider) {
         Provider.Anthropic, Provider.Local -> claude(account, projectDir, seed, resumeId, mcp, isPrivate, messages)
         Provider.OpenAI -> codex(account, projectDir, seed, resumeId, mcp, isPrivate, messages)
         Provider.Antigravity -> antigravity(account, projectDir, seed, resumeId, isPrivate)

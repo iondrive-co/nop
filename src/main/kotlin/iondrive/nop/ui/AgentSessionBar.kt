@@ -111,7 +111,7 @@ fun AgentSessionBar(
             )
             Text("·", color = AgentMuted)
             Text(
-                if (session.isPrivate) "${session.account.name} (private)" else session.account.name,
+                session.account.name + (if (session.account.usePi) " · Pi" else "") + (if (session.isPrivate) " (private)" else ""),
                 color = AgentMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

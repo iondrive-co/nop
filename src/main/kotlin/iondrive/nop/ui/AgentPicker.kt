@@ -100,7 +100,7 @@ fun AgentPicker(
         var openDropdown by remember { mutableStateOf<Pair<String, AgentChoice>?>(null) }
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             accounts.forEach { account ->
-                key(account.name) {
+                key(account.name, account.provider, account.home) {
                     AccountCard(
                         account = account,
                         reading = readings[account.name],
@@ -253,7 +253,7 @@ private fun AccountCard(
         openDropdown = openDropdown,
         onToggleDropdown = onToggleDropdown,
         actionLabel = "Start",
-        onAction = { onLaunch(chosenAccount, isPrivate, messagesOverride) },
+        onAction = { pi -> onLaunch(chosenAccount.copy(usePi = pi), isPrivate, messagesOverride) },
         messages = messagesOverride ?: messages,
         onSelectMessages = { chosen ->
             messagesOverride = chosen
@@ -262,7 +262,7 @@ private fun AccountCard(
         isPrivate = isPrivate,
         onPrivateChange = { isPrivate = it },
         usage = "",
-        details = {
+        details = { pi ->
             // The same numbers as the corner strip, spelled out: choosing which account to spend the
             // next hour on is exactly the decision this card is asking about.
             Text(if (account.provider == Provider.Local) localModelStatus(reading) else usageLine(reading), color = AgentMuted)
@@ -272,7 +272,7 @@ private fun AccountCard(
             handsOverTo?.let { Text("hands over to $it when it runs out", color = AgentMuted) }
             // Looked up on composition rather than cached for the session: a CLI installed while nop
             // was open should stop the card claiming it is missing, without needing a restart.
-            if (CliTools.locate(account.provider) == null) {
+            if (!pi && CliTools.locate(account.provider) == null) {
                 val install = CliTools.installCommand(account.provider)
                 Text(
                     if (install != null) {

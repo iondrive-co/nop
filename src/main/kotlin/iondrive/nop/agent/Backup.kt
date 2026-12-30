@@ -264,8 +264,10 @@ object Backup {
      * settings the CLI reads — which are otherwise lost with the home, hooks and all.
      */
     internal fun keptIn(provider: Provider): List<String> = when (provider) {
-        Provider.Anthropic, Provider.Local -> listOf("projects", "settings.json")
+        Provider.Anthropic -> listOf("projects", "settings.json")
+        Provider.Local -> listOf("projects", "settings.json", Pi.SESSIONS)
         Provider.OpenAI -> listOf(
+            Pi.SESSIONS,
             ".codex/sessions",
             ".codex/session_index.jsonl",
             ".codex/config.toml",

@@ -86,8 +86,9 @@ class PrivateRun private constructor(val dir: Path) : AutoCloseable {
     fun account(account: Account): Account {
         val home = homes.getOrPut(account.name) { OwnerOnly.directory(dir.resolve("home-${homes.size + 1}")) }
         val own = account.copy(home = home.toString())
-        if (account.provider != Provider.Local && Files.isRegularFile(account.credentialFile)) {
-            signIns.computeIfAbsent(account.name) { SignIn(account.credentialFile, own.credentialFile) }.sync()
+        fun credentials(of: Account) = if (of.usePi) Pi.credentials(of.homePath) else of.credentialFile
+        if (account.provider != Provider.Local && Files.isRegularFile(credentials(account))) {
+            signIns.computeIfAbsent(credentials(account).toString()) { SignIn(credentials(account), credentials(own)) }.sync()
             if (signIns.size == 1) keepSignedIn()
         }
         return own
@@ -122,10 +123,12 @@ class PrivateRun private constructor(val dir: Path) : AutoCloseable {
     /** [command], which runs [account]'s CLI, run inside the sandbox. */
     fun wrap(command: AgentCommand, account: Account, projectDir: File): AgentCommand {
         val inside = "http://127.0.0.1:$INSIDE_PORT"
-        val server = command.env[BASE_URL]?.let(::URI)
+        val server = if (account.usePi && account.provider == Provider.Local) {
+            URI(LocalModel.endpoint(account.endpoint ?: LocalModel.DEFAULT_ENDPOINT))
+        } else command.env[BASE_URL]?.let(::URI)
         val env = if (server?.scheme == "http") {
             listen(Exit.Server(server.host.removeSurrounding("[", "]"), if (server.port > 0) server.port else 80))
-            mapOf(BASE_URL to "$inside${server.rawPath.orEmpty()}")
+            if (account.usePi) emptyMap() else mapOf(BASE_URL to localUrl(server.toString()))
         } else {
             listen(Exit.Hosts(server?.let { setOf("${it.host}:${if (it.port > 0) it.port else 443}") } ?: hosts(account.provider)))
             PROXY_ENV.associateWith { inside } + mapOf("NO_PROXY" to "localhost,127.0.0.1", "no_proxy" to "localhost,127.0.0.1")
@@ -349,6 +352,10 @@ class PrivateRun private constructor(val dir: Path) : AutoCloseable {
         private const val PYTHON = "/usr/bin/python3"
         private const val BASE_URL = "ANTHROPIC_BASE_URL"
         private const val INSIDE_PORT = 8000
+
+        internal fun localUrl(url: String): String =
+            if (URI(url).scheme == "http") "http://127.0.0.1:$INSIDE_PORT${URI(url).rawPath.orEmpty()}" else url
+
         private const val MAX_REQUEST = 8 * 1024
 
         /** Linux's own limit on the length of a path. */

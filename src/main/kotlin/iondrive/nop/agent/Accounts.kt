@@ -52,8 +52,11 @@ data class Account(
      */
     val resumeAfterReset: Boolean = false,
     val endpoint: String? = null,
+    /** A choice for one launch, never a saved default or an automatic handover target. */
+    @kotlinx.serialization.Transient val usePi: Boolean = false,
 ) {
     val homePath: Path get() = Path.of(home)
+    val usesCodex: Boolean get() = provider == Provider.OpenAI && !usePi
 
     /**
      * The file this account's login is kept in. Its presence is a necessary condition for being
@@ -127,6 +130,8 @@ data class AgentConfig(
      * itself, as the paths are its own.
      */
     val syncProjects: List<String> = emptyList(),
+    /** Shared by Codex and local models only when launched through Pi. */
+    val piPrompt: PiPrompt = PiPrompt(),
 ) {
     /** Whether the repository at [root] is one of the [syncProjects]. */
     fun syncs(root: Path): Boolean {

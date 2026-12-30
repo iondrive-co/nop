@@ -507,7 +507,7 @@ object AgentMessages {
             } else {
                 val draftStayed = !s.ended && s.run.session.draftStayed
                 if (draftStayed) Log.warn("agent message ${held.id} to ${s.shortId}: the draft in its prompt could not be set aside, so it waits")
-                if (s.run !== receivingRun || s.switching || draftStayed || (!s.ended && s.account.provider == Provider.OpenAI)) {
+                if (s.run !== receivingRun || s.switching || draftStayed || (!s.ended && s.account.usesCodex)) {
                     held.retryAt = at + 3_000
                     s.inbox.add(0, held)
                     startPump()
@@ -542,7 +542,7 @@ object AgentMessages {
             !terminal.isStarted || terminal.deferred -> "the tab is opened and its CLI starts"
             !terminal.running -> "its CLI is running again"
             now - s.run.startedAt.toEpochMilli() < BOOT_MS -> "its CLI has finished starting"
-            s.account.provider == Provider.OpenAI -> when {
+            s.account.usesCodex -> when {
                 terminal.submitting -> "nop has finished delivering another message"
                 s.usesControlDelivery && !s.run.controlReady -> s.run.startupQuestion ?: "Codex has opened its conversation"
                 !s.usesControlDelivery && terminal.mayHoldDraft(now) -> DRAFT_WAIT

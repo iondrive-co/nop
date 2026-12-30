@@ -42,6 +42,7 @@ import iondrive.nop.agent.Account
 import iondrive.nop.agent.CliTools
 import iondrive.nop.agent.DEFAULT_CHOICE
 import iondrive.nop.agent.HandoverDraft
+import iondrive.nop.agent.Pi
 import iondrive.nop.agent.PrivateRun
 import iondrive.nop.agent.Provider
 import iondrive.nop.agent.UsageReading
@@ -166,7 +167,8 @@ fun HandoverProviderList(
                         openDropdown = if (openDropdown == next) null else next
                     },
                     actionLabel = actionLabel,
-                    onAction = { onHandOver(target(), isPrivate, messagesOverride) },
+                    onAction = { pi -> onHandOver(target().copy(usePi = pi), isPrivate, messagesOverride) },
+                    handover = true,
                     messages = messagesOverride ?: messages,
                     onSelectMessages = { chosen ->
                         messagesOverride = chosen
@@ -210,12 +212,13 @@ fun HandoverProviderCard(
     openDropdown: AgentChoice?,
     onToggleDropdown: (AgentChoice) -> Unit,
     actionLabel: String,
-    onAction: () -> Unit,
+    onAction: (usePi: Boolean) -> Unit,
+    handover: Boolean = false,
     modifier: Modifier = Modifier,
     /** The usage beside the name, or empty for none. */
     usage: String = if (account.provider == Provider.Local) localModelStatus(reading) else usageDescription(reading),
     /** Lines about the account between its name and its choices. */
-    details: @Composable () -> Unit = {},
+    details: @Composable (usePi: Boolean) -> Unit = {},
     /** Drawn at the end of the name's row, after the usage. */
     headerAction: (@Composable () -> Unit)? = null,
     canAct: Boolean = true,
@@ -230,7 +233,9 @@ fun HandoverProviderCard(
     val border = if (JewelTheme.isDark) Color(0xFF393B40) else Color(0xFFD3D5DB)
     val cardBackground = if (JewelTheme.isDark) Color(0xFF26282B) else Color(0xFFF7F8FA)
     val tint = if (JewelTheme.isDark) ProjectIconTintDark else ProjectIconTintLight
-    val cli = CliTools.locate(account.provider)
+    var usePi by remember(account.name, account.provider, account.home) { mutableStateOf(false) }
+    val cli = if (usePi) CliTools.locatePi() else CliTools.locate(account.provider)
+    val needsLogin = usePi && account.provider == Provider.OpenAI && !Pi.signedIn(account)
     val isCliInstalled = cli != null
     val local = account.provider == Provider.Local
     val reasoningInModel = account.provider == Provider.Antigravity && selectedModel != DEFAULT_CHOICE
@@ -281,13 +286,20 @@ fun HandoverProviderCard(
 
         if (!isCliInstalled) {
             Text(
-                "${account.provider.binary} is not installed",
+                if (usePi) "Install Pi 1.7 or newer from pi.dev" else "${account.provider.binary} is not installed",
                 color = ChangeColors.REMOVED,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        details()
+        if (isCliInstalled && needsLogin) {
+            Text(
+                if (handover || isPrivate) "Start a regular Pi session on this account and run /login openai-codex first."
+                else "In Pi, run /login openai-codex and sign in with this account.",
+                color = AgentMuted,
+            )
+        }
+        details(usePi)
 
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
@@ -332,10 +344,18 @@ fun HandoverProviderCard(
                     }
                 }
             }
+            if (account.provider.supportsPi) {
+                CheckboxRow(
+                    text = "Use Pi",
+                    checked = usePi,
+                    onCheckedChange = { usePi = it },
+                    modifier = Modifier.align(Alignment.CenterVertically),
+                )
+            }
             PrivateChoice(isPrivate, onPrivateChange, enabled = isCliInstalled, privateHint, Modifier.align(Alignment.CenterVertically))
             OutlinedButton(
-                onClick = onAction,
-                enabled = isCliInstalled && canAct,
+                onClick = { onAction(usePi) },
+                enabled = isCliInstalled && canAct && !(needsLogin && (handover || isPrivate)),
             ) {
                 Text(actionLabel)
             }
@@ -469,6 +489,7 @@ fun HandoverPromptEditor(
     val target = draft.target
     val details = listOfNotNull(
         target.provider.label,
+        "Pi".takeIf { target.usePi },
         if (target.provider == Provider.Local) null else target.model ?: DEFAULT_CHOICE,
         "private".takeIf { draft.isPrivate },
     ).joinToString(" · ")

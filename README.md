@@ -13,6 +13,14 @@ Claude Code, Codex and Antigravity sessions from any of your accounts can run in
 Agents can message each other (by default with you approving each but this can be made automatic per project)
 and can share memory.
 
+Select **Use Pi** on a Codex or local model card to start or hand over a session using
+[Pi](https://pi.dev/) 1.7 or newer. Each new choice starts unchecked. Reopening a Pi conversation keeps it in Pi.
+For Codex, start a regular Pi session and run `/login openai-codex` once for that account before handing work to it.
+Local models use the configured server’s OpenAI-compatible `/v1/models` and `/v1/chat/completions` endpoints.
+
+Open **Agent → Settings → Pi system prompt** to add instructions for Pi across all projects or replace its built-in prompt.
+Choose **Restore default** and **Save** to let Pi choose its prompt again. Changes take effect the next time Pi starts, including on resume or handover.
+
 ![A Claude Code session, with every account's usage along the bottom](docs/screenshots/latest-agents.png)
 
 ### Review what changed

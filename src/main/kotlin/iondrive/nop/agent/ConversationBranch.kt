@@ -55,6 +55,7 @@ object ConversationBranch {
     }
 
     fun points(account: Account, project: Path, conversation: String): List<ConversationBranchPoint> {
+        if (Pi.owns(conversation)) return emptyList()
         if (account.provider == Provider.Antigravity) return AntigravityBranch.points(account, conversation)
         val file = Transcripts.find(account.provider, account.homePath, project.toFile(), conversation)
             ?: error("This agent's saved conversation is not available for branching.")

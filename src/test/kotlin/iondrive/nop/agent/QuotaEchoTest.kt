@@ -29,6 +29,16 @@ class QuotaEchoTest {
 
     private fun judge(file: Path?, phrase: String) = QuotaEcho.judge(file, phrase, since = since, now = now)
 
+    @Test
+    fun `Pi separates text quoting a limit from an error reported by the provider`(@TempDir tmp: Path) {
+        val phrase = "You've hit your usage limit"
+        fun message(body: String) = """{"type":"message","timestamp":"$now","message":{"role":"assistant",$body}}"""
+        val quote = message(""""content":[{"type":"text","text":"$phrase"}],"stopReason":"stop"""")
+        val refusal = message(""""errorMessage":"$phrase","stopReason":"error"""")
+        assertEquals(Verdict.Said, judge(transcript(tmp, quote), phrase))
+        assertEquals(Verdict.Refused, judge(transcript(tmp, quote, refusal), phrase))
+    }
+
     /** The 429 Claude Code files against the refused request, at [at]. Real record text. */
     private fun apiError(at: Instant, text: String = "You've hit your session limit · resets 11pm") =
         """{"type":"assistant","isApiErrorMessage":true,"apiErrorStatus":429,"timestamp":"$at",""" +

@@ -32,7 +32,9 @@ object Transcripts {
      * The file [id]'s conversation is kept in under [home], or null when there is none. Always null
      * for Antigravity, whose conversations are databases nop does not read — see [canTell].
      */
-    fun find(provider: Provider, home: Path, projectDir: File, id: String): Path? = when (provider) {
+    fun find(provider: Provider, home: Path, projectDir: File, id: String): Path? = if (provider.supportsPi && Pi.owns(id)) {
+        Pi.transcript(home, id).takeIf { Files.isRegularFile(it) }
+    } else when (provider) {
         Provider.Anthropic, Provider.Local -> claude(home, projectDir, id)
         Provider.OpenAI -> codex(home, id)
         Provider.Antigravity -> null
@@ -55,6 +57,7 @@ object Transcripts {
      * back into the wall.
      */
     fun lastModel(account: Account, projectDir: File, id: String): ConversationModel? {
+        if (Pi.owns(id)) return null
         val read: (String) -> ConversationModel? = when (account.provider) {
             Provider.Anthropic, Provider.Local -> ::claudeModel
             Provider.OpenAI -> ::codexModel

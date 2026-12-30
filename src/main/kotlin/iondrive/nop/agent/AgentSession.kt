@@ -9,6 +9,7 @@ import iondrive.nop.agent.transcript.AntigravityTailer
 import iondrive.nop.agent.transcript.ClaudeTailer
 import iondrive.nop.agent.transcript.CodexTailer
 import iondrive.nop.agent.transcript.LiveTranscripts
+import iondrive.nop.agent.transcript.PiTailer
 import iondrive.nop.agent.transcript.RunContext
 import iondrive.nop.agent.transcript.TranscriptFollower
 import iondrive.nop.ipc.Handover
@@ -614,7 +615,7 @@ class AgentSession(
             activitySince = now
             noteChange(Activity.Working, Activity.Idle)
         }
-        if (next == Activity.Idle && !legacyCodexUpgradePending && account.provider == Provider.OpenAI &&
+        if (next == Activity.Idle && !legacyCodexUpgradePending && account.usesCodex &&
             CodexLaunch.needsTerminalUpgrade(run.command) && run.session.pid() != null && !System.getProperty("os.name").startsWith("Windows", true)
         ) {
             val current = run
@@ -950,6 +951,10 @@ class AgentSession(
         kotlin.concurrent.thread(isDaemon = true, name = "agent-handover") {
             var transcriptDrained = false
             val prepared = runCatching {
+                if (target.usePi) {
+                    check(CliTools.locatePi() != null) { "Pi is not installed." }
+                    check(target.provider == Provider.Local || Pi.signedIn(target)) { "Sign in to Pi on ${target.name} first." }
+                }
                 outgoing.session.killAndWait()
                 outgoing.follower?.stop()
                 transcriptDrained = true
@@ -1131,7 +1136,7 @@ class AgentSession(
         // see [Provider.waitsOutItsOwnWall], which is what `agy` taught this.
         val waitToResume = resumesAfterReset(current.account)
         val untilReset = resetAt
-            ?.takeIf { !waitToResume && accountReset != null && current.account.provider.waitsOutItsOwnWall }
+            ?.takeIf { !waitToResume && accountReset != null && !current.account.usePi && current.account.provider.waitsOutItsOwnWall }
             ?.let { Duration.between(now, it) }
         if (untilReset != null && untilReset <= WAIT_FOR_RESET) {
             Log.info(
@@ -1249,7 +1254,7 @@ class AgentSession(
         switchTo(account = authorizedAccount(), resumeId = null, reason = EndReason.Switched)
     }
 
-    private fun authorizedAccount(): Account = run.modelAuthorization.choice?.takeIf { account.provider == Provider.OpenAI }
+    private fun authorizedAccount(): Account = run.modelAuthorization.choice?.takeIf { account.usesCodex }
         ?.let { account.copy(model = it.model, reasoning = it.reasoning) } ?: account
 
     /**
@@ -1307,6 +1312,7 @@ class AgentSession(
     fun resumeCommand(): String? {
         if (isPrivate) return null
         val native = run.nativeSessionId ?: return null
+        if (account.usePi) return null
         val home = account.home
         return when (account.provider) {
             Provider.Anthropic -> "CLAUDE_CONFIG_DIR=$home claude --resume $native"
@@ -1418,7 +1424,7 @@ class AgentSession(
     }
 
     internal val usesControlDelivery: Boolean
-        get() = account.provider == Provider.OpenAI && run.command.env[CodexLaunch.SOCKET_ENV] != null
+        get() = account.usesCodex && run.command.env[CodexLaunch.SOCKET_ENV] != null
 
     internal fun submitAgentMessage(text: String, entered: (Boolean) -> Unit, messageId: String = UUID.randomUUID().toString(), retrySince: Long? = null) {
         val current = run
@@ -1427,7 +1433,7 @@ class AgentSession(
             return
         }
         val conversation = current.nativeSessionId
-        if (current.account.provider != Provider.OpenAI) {
+        if (!current.account.usesCodex) {
             if (current.account.provider == Provider.Anthropic) current.session.submitAroundDraft(text, entered)
             else current.session.submit(text, entered)
             return
@@ -1503,7 +1509,7 @@ class AgentSession(
     private fun ownFiles(account: Account): Account = privateRun?.account(account) ?: account
 
     private fun start(
-        requested: Account,
+        launch: Account,
         seed: String?,
         resumeId: String?,
         seededFromHandoff: Boolean,
@@ -1511,6 +1517,8 @@ class AgentSession(
         adoption: Pair<Handover.AgentRecord, Adopted>? = null,
     ): AgentRun {
         val carried = adoption?.first
+        val id = carried?.nativeSessionId ?: resumeId
+        val requested = if (id == null) launch else launch.copy(usePi = launch.provider.supportsPi && Pi.owns(id))
         // A resume reads the CLI's own transcript and nothing of nop's. When the home has lost it the
         // backup may still have it, and it is put back before the CLI looks.
         val conversationMissing = carried == null && resumeId != null && Transcripts.missing(ownFiles(requested), projectDir, resumeId) &&
@@ -1518,7 +1526,7 @@ class AgentSession(
         if (conversationMissing) Log.info("${requested.name} has no transcript for conversation $resumeId")
         val account = if (carried?.authorizedModel != null) {
             requested.copy(model = carried.authorizedModel, reasoning = carried.authorizedReasoning)
-        } else if (carried != null && requested.provider == Provider.OpenAI) {
+        } else if (carried != null && requested.usesCodex) {
             val modelAt = carried.argv.indexOf("-m")
             requested.copy(model = carried.argv.getOrNull(modelAt + 1).takeIf { modelAt >= 0 } ?: requested.model)
         } else if (carried == null && resumeId != null && !conversationMissing) {
@@ -1532,11 +1540,15 @@ class AgentSession(
         val command = if (carried != null) {
             // Already running: the argv is what it was started with, and its environment is its own.
             AgentCommand(carried.argv, carried.codexControlSocket?.let { mapOf(CodexLaunch.SOCKET_ENV to it) }.orEmpty(), carried.nativeSessionId, carried.isResume)
+        } else if (account.usePi) {
+            if (!isPrivate) AddressGuard.prepare(account)
+            val opening = if (privateRun != null && !seed.isNullOrBlank()) privateRun.opening(seed) else seed
+            Spawn.command(own, projectDir, opening, resumeId, isPrivate = isPrivate)
         } else if (privateRun != null) {
             Spawn.command(own, projectDir, seed?.takeIf { it.isNotBlank() }?.let(privateRun::opening), resumeId, isPrivate = true).also {
                 VendorConfig.carryAnswers(from = account, to = own, projectDir.toPath().toAbsolutePath())
                 VendorConfig.prepareForInteractive(own, isPrivate = true)
-            }.let { if (account.provider == Provider.OpenAI) CodexLaunch.wrap(it, Path.of("/tmp"), privateRun.dir, reachedIn = privateRun.control) else it }
+            }.let { if (account.usesCodex) CodexLaunch.wrap(it, Path.of("/tmp"), privateRun.dir, reachedIn = privateRun.control) else it }
         } else {
             // The MCP servers the user's own CLI would have, which the account's isolated home hides.
             val mcp = McpServers.prepare(account, projectDir)
@@ -1550,7 +1562,7 @@ class AgentSession(
                 AddressGuard.prepare(account)
                 // Every run is told to read the memory first, so it has to be there to read.
                 SharedMemory.ensure(projectDir.toPath())
-            }.let { if (account.provider == Provider.OpenAI) CodexLaunch.wrap(it) else it }
+            }.let { if (account.usesCodex) CodexLaunch.wrap(it) else it }
         }
         Log.info(
             "agent run ${account.provider.id}/${account.name} in ${projectDir.name}" +
@@ -1576,10 +1588,10 @@ class AgentSession(
             adopted = adoption?.second,
             nopPrompts = NOP_PROMPTS,
             clearsStartUpdates = account.provider == Provider.Antigravity,
-            screenClearsStartUpdates = account.provider == Provider.OpenAI,
+            screenClearsStartUpdates = account.usesCodex,
             prepareCommand = if (carried == null && (account.provider == Provider.Local || privateRun != null)) {
                 {
-                    val ready = if (account.provider == Provider.Local) LocalModel.prepare(account, command, projectDir) else command
+                    val ready = if (account.provider == Provider.Local) LocalModel.prepare(own, command, projectDir, isPrivate) else command
                     privateRun?.wrap(ready, account, projectDir) ?: ready
                 }
             } else null,
@@ -1596,7 +1608,7 @@ class AgentSession(
                 if (account.provider != Provider.Local) quotaWatcher.feedPlain(clean)
                 log.appendScreenTail(clean)
                 var titleChanged = false
-                titles.feed(text)?.let { title ->
+                if (!account.usePi) titles.feed(text)?.let { title ->
                     synchronized(tracker) { tracker.onTitle(title, System.currentTimeMillis()) }
                     titleChanged = true
                 }
@@ -1606,7 +1618,7 @@ class AgentSession(
                 }
             },
         )
-        if (account.provider == Provider.OpenAI) terminal.codexReplyHighlights = CodexReplyHighlights()
+        if (account.usesCodex) terminal.codexReplyHighlights = CodexReplyHighlights()
         newRun = AgentRun(
             account, command, terminal, seededFromHandoff, tracker, conversationMissing,
             startedAt = carried?.let { Instant.ofEpochMilli(it.startedAt) } ?: Instant.now(),
@@ -1683,7 +1695,7 @@ class AgentSession(
                 }
             },
         )
-        val tailer = when (account.provider) {
+        val tailer = if (account.usePi) PiTailer() else when (account.provider) {
             Provider.Anthropic, Provider.Local -> ClaudeTailer(own.homePath)
             Provider.OpenAI -> CodexTailer(own.homePath) { terminal.recordCodexMessage(it) }
             Provider.Antigravity -> AntigravityTailer(own.homePath)

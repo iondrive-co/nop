@@ -66,6 +66,7 @@ import iondrive.nop.agent.DEFAULT_CHOICE
 import iondrive.nop.agent.Login
 import iondrive.nop.agent.LocalModel
 import iondrive.nop.agent.NetworkShare
+import iondrive.nop.agent.PiPrompt
 import iondrive.nop.agent.Provider
 import iondrive.nop.agent.ProjectSync
 import iondrive.nop.agent.SyncCrypto
@@ -85,6 +86,7 @@ import org.jetbrains.jewel.ui.component.Divider
 import org.jetbrains.jewel.ui.component.Link
 import org.jetbrains.jewel.ui.component.OutlinedButton
 import org.jetbrains.jewel.ui.component.Text
+import org.jetbrains.jewel.ui.component.TextArea
 import org.jetbrains.jewel.ui.component.TextField
 import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
@@ -125,6 +127,7 @@ fun AccountsDialog(
         var draft by remember(config) { mutableStateOf(config) }
         var adding by remember { mutableStateOf(false) }
         var showingUsage by remember { mutableStateOf(false) }
+        var editingPiPrompt by remember { mutableStateOf(false) }
         // What the last move of a home said, and about which account.
         var moveNote by remember { mutableStateOf<Pair<String, String>?>(null) }
 
@@ -211,6 +214,7 @@ fun AccountsDialog(
         ) {
             OutlinedButton(onClick = { adding = true }) { Text("Add account") }
             OutlinedButton(onClick = { showingUsage = true }) { Text("Show usage") }
+            OutlinedButton(onClick = { editingPiPrompt = true }) { Text("Pi system prompt") }
             Spacer(Modifier.weight(1f))
             DefaultButton(onClick = onClose) { Text("Done") }
         }
@@ -227,6 +231,19 @@ fun AccountsDialog(
             )
         }
 
+        if (editingPiPrompt) {
+            DialogFrame(title = "Pi system prompt", onClose = { editingPiPrompt = false }, size = DpSize(680.dp, 540.dp)) {
+                PiPromptEditor(
+                    prompt = draft.piPrompt,
+                    onSave = { prompt ->
+                        update(draft.copy(piPrompt = prompt))
+                        editingPiPrompt = false
+                    },
+                    onCancel = { editingPiPrompt = false },
+                )
+            }
+        }
+
         if (showingUsage) {
             AgentUsageDialog(
                 accounts = draft.accounts,
@@ -235,6 +252,43 @@ fun AccountsDialog(
             )
         }
 
+    }
+}
+
+/** Keep the draft local until Save, including when the user tries restoring the default. */
+@Composable
+internal fun ColumnScope.PiPromptEditor(prompt: PiPrompt, onSave: (PiPrompt) -> Unit, onCancel: () -> Unit) {
+    val text = rememberTextFieldState(prompt.text)
+    var replace by remember { mutableStateOf(prompt.replace) }
+    Text("Pi system prompt", fontWeight = FontWeight.SemiBold)
+    Text("Applies to all projects when you start, resume or hand over a Codex or local session using Pi.", color = AgentMuted)
+    Text("Default opening in Pi 1.12", fontWeight = FontWeight.SemiBold)
+    Text("You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.")
+    CheckboxRow(text = "Replace Pi’s built-in prompt", checked = replace, onCheckedChange = { replace = it })
+    Text(
+        if (replace) {
+            "Your text replaces the opening, tool guidance, rules and documentation. Pi still adds project context, skills, model and working directory."
+        } else {
+            "Pi adds your instructions to its prompt. They take precedence over APPEND_SYSTEM.md. Leave this blank to use Pi’s own settings."
+        },
+        color = AgentMuted,
+    )
+    TextArea(
+        state = text,
+        placeholder = { Text(if (replace) "Custom system prompt" else "Additional instructions") },
+        modifier = Modifier.fillMaxWidth().weight(1f),
+    )
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        OutlinedButton(onClick = {
+            text.replaceWith("")
+            replace = false
+        }) { Text("Restore default") }
+        Spacer(Modifier.weight(1f))
+        OutlinedButton(onClick = onCancel) { Text("Cancel") }
+        DefaultButton(onClick = {
+            val value = text.text.toString()
+            onSave(if (value.isBlank()) PiPrompt() else PiPrompt(value, replace))
+        }) { Text("Save") }
     }
 }
 

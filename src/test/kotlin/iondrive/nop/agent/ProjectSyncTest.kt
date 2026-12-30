@@ -516,6 +516,27 @@ class ProjectSyncTest {
     }
 
     @Test
+    fun `sync takes the Pi transcript without taking its sign-in`(@TempDir tmp: Path) {
+        val source = Machine(tmp.resolve("source"))
+        val target = Machine(tmp.resolve("target"))
+        source.accounts = listOf(source.codex)
+        target.accounts = listOf(target.codex)
+        val id = "pi-${java.util.UUID.randomUUID()}"
+        val row = tab("spruce", source.codex.name, "openai", id)
+        Settings.saveOpenAgents(source.root, listOf(row))
+        write(source.log("spruce"), source.started() + runStarted("openai", source.codex.name, id))
+        write(Pi.transcript(source.codex.homePath, id), "sample conversation")
+        write(Pi.credentials(source.codex.homePath), "sign-in")
+        source.files.stage()
+        val out = source.files.outDir
+        assertFalse(files(out).any { "auth.json" in it })
+        out.toFile().copyRecursively(target.files.inDir.toFile(), overwrite = true)
+        assertEquals(1, target.files.place().rows)
+        assertEquals("sample conversation", Files.readString(Pi.transcript(target.codex.homePath, id)))
+        assertFalse(Files.exists(Pi.credentials(target.codex.homePath)))
+    }
+
+    @Test
     fun `staging copies the tabs, their logs and their conversations`(@TempDir tmp: Path) {
         val m = Machine(tmp.resolve("a"))
         Settings.saveOpenAgents(m.root, listOf(tab("s1", native = "c1"), tab("s2", account = "claude-gone", native = "c2")))

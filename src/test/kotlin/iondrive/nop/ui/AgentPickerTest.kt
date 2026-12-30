@@ -14,6 +14,8 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.Density
 import iondrive.nop.agent.Account
+import iondrive.nop.agent.Pi
+import iondrive.nop.agent.UsageReading
 import iondrive.nop.agent.PrivateRun
 import iondrive.nop.agent.Provider
 import java.awt.EventQueue
@@ -38,8 +40,8 @@ class AgentPickerTest {
     fun installStubClis() {
         originalHome = System.getProperty("user.home")
         val bin = Files.createDirectories(home.resolve(".local/bin"))
-        Provider.entries.forEach {
-            Files.writeString(bin.resolve(it.binary), "#!/bin/sh\nexit 0\n").toFile().setExecutable(true)
+        (Provider.entries.map { it.binary } + "pi").forEach {
+            Files.writeString(bin.resolve(it), "#!/bin/sh\nexit 0\n").toFile().setExecutable(true)
         }
         System.setProperty("user.home", home.toString())
     }
@@ -62,6 +64,7 @@ class AgentPickerTest {
         persist: Boolean = true,
         width: Int = 700,
         messages: Boolean = false,
+        readings: Map<String, UsageReading> = emptyMap(),
     ) : AutoCloseable {
         private var accounts by mutableStateOf(initialAccounts)
         val removed = mutableListOf<String>()
@@ -81,7 +84,7 @@ class AgentPickerTest {
                     if (handover) {
                         HandoverProviderList(
                             accounts = accounts,
-                            readings = emptyMap(),
+                            readings = readings,
                             modelsFor = { listOf("code-model") },
                             privateOnly = privateOnly,
                             messages = messages,
@@ -90,7 +93,7 @@ class AgentPickerTest {
                         )
                     } else AgentPicker(
                         accounts = accounts,
-                        readings = emptyMap(),
+                        readings = readings,
                         sessions = emptyList(),
                         projectDir = Path.of("/home/dev/project"),
                         modelsFor = { listOf("code-model") },
@@ -157,6 +160,43 @@ class AgentPickerTest {
             var result: Result<T>? = null
             EventQueue.invokeAndWait { result = runCatching(block) }
             return result!!.getOrThrow()
+        }
+    }
+
+    @Test
+    fun `Pi is an opt-in launch choice only for Codex and local cards`() {
+        for (handover in listOf(false, true)) for (provider in Provider.entries) {
+            val account = Account("alpha", provider, home.resolve(provider.id).toString())
+            val auth = Pi.credentials(account.homePath)
+            Files.createDirectories(auth.parent)
+            Files.writeString(auth, """{"openai-codex":{"type":"oauth"}}""")
+            val readings = mapOf(account.name to UsageReading(null, null, java.time.Instant.now()))
+            Picker(listOf(account), handover, readings = readings).use { picker ->
+                picker.settle()
+                val action = if (handover) "Hand over" else "Start"
+                picker.click(picker.nodes(action).single())
+                assertEquals(account, picker.launched.single())
+                if (provider == Provider.OpenAI || provider == Provider.Local) {
+                    picker.click(picker.nodes("Use Pi").single())
+                    picker.click(picker.nodes(action).single())
+                    assertEquals(account.copy(usePi = true), picker.launched.last())
+                    assertTrue(picker.updated.isEmpty())
+                } else assertTrue(picker.nodes("Use Pi").isEmpty())
+            }
+        }
+    }
+
+    @Test
+    fun `a Codex handover needs a Pi sign-in only when Pi is checked`() {
+        Picker(listOf(accounts.last().copy(home = home.toString())), handover = true).use { picker ->
+            picker.settle()
+            picker.click(picker.nodes("Use Pi").single())
+            assertTrue(picker.shows("Start a regular Pi session"))
+            picker.click(picker.nodes("Hand over").single())
+            assertTrue(picker.launched.isEmpty())
+            picker.click(picker.nodes("Use Pi").single())
+            picker.click(picker.nodes("Hand over").single())
+            assertTrue(!picker.launched.single().usePi)
         }
     }
 

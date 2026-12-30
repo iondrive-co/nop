@@ -18,6 +18,32 @@ class LocalModelTest {
     lateinit var dir: Path
 
     @Test
+    fun `Pi uses the server model and context through chat completions`() {
+        withModels("""{"data":[{"id":"garden/iris","meta":{"n_ctx":65536}}]}""") { endpoint ->
+            val account = Account("orchard", Provider.Local, dir.toString(), reasoning = "high", endpoint = endpoint, usePi = true)
+            val command = Spawn.command(account, dir.toFile(), seed = "Check the inventory")
+            val launch = LocalModel.prepare(account, command, dir.toFile())
+            assertEquals(listOf("--provider", "nop-local", "--model", "garden/iris"), launch.argv.slice(1..4))
+            assertEquals(listOf("--", "Check the inventory"), launch.argv.takeLast(2))
+            assertFalse("ANTHROPIC_BASE_URL" in launch.env)
+            fun config(run: AgentCommand): String {
+                val profile = Path.of(run.argv[run.argv.indexOf("--agent-dir") + 1])
+                return Files.readString(profile.resolve("models.json"))
+            }
+            val models = config(launch)
+            assertTrue(models.contains("$endpoint/v1"))
+            assertTrue(models.contains("openai-completions"))
+            assertTrue(models.contains("garden/iris"))
+            assertTrue(models.contains("65536"))
+            assertTrue(models.contains("8192"))
+
+            val privateLaunch = LocalModel.prepare(account, Spawn.command(account, dir.toFile(), isPrivate = true), dir.toFile(), isPrivate = true)
+            assertTrue(config(privateLaunch).contains(PrivateRun.localUrl(endpoint) + "/v1"))
+            assertEquals(models, config(launch))
+        }
+    }
+
+    @Test
     fun `discovers the model and configures the Messages client for a resumed session`() {
         withModels("""{"data":[{"id":"local-orchid","meta":{"n_ctx":32768}}]}""") { endpoint ->
             val home = dir.resolve("account")

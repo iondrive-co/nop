@@ -147,9 +147,13 @@ internal object LocalModel {
             }
     }
 
-    fun prepare(account: Account, command: AgentCommand, projectDir: File): AgentCommand {
+    fun prepare(account: Account, command: AgentCommand, projectDir: File, isPrivate: Boolean = false): AgentCommand {
         val url = endpoint(account.endpoint ?: DEFAULT_ENDPOINT)
         val model = discover(url)
+        if (account.usePi) {
+            val target = if (isPrivate) PrivateRun.localUrl(url) else url
+            return Pi.prepareLocal(account, command, target, model.id, model.maxContext)
+        }
         val environment = buildMap {
             put("ANTHROPIC_BASE_URL", url)
             put("ANTHROPIC_AUTH_TOKEN", "local")

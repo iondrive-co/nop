@@ -150,6 +150,7 @@ object QuotaEcho {
         val at = record["timestamp"].str()?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: return null
         val payload = record["payload"].obj()
         val text = when (record["type"].str()) {
+            "message" -> record["message"].obj()?.takeIf { it["role"].str() == "assistant" }?.let { texts(it["content"]) }
             "assistant" ->
                 if (record["isApiErrorMessage"].bool()) null else texts(record["message"].obj()?.get("content"))
             "event_msg" -> if (payload?.get("type").str() == "agent_message") payload?.get("message").str() else null
@@ -191,7 +192,7 @@ object QuotaEcho {
     private fun refusal(line: String): Instant? {
         // A substring test first. This runs over every line of up to [MAX_READ] on the thread that
         // noticed the wall, and all but a handful of those lines are conversation.
-        if ("\"isApiErrorMessage\"" !in line && "\"system\"" !in line && "\"task_complete\"" !in line) return null
+        if ("\"isApiErrorMessage\"" !in line && "\"system\"" !in line && "\"task_complete\"" !in line && "\"errorMessage\"" !in line) return null
         val record: JsonObject = runCatching { json.parseToJsonElement(line.trim()) }.getOrNull().obj()
             ?: return null
         val isClaudeRefusal = record["isApiErrorMessage"].bool() || record["type"].str() == "system"
@@ -199,7 +200,12 @@ object QuotaEcho {
         val isCodexRefusal = record["type"].str() == "event_msg" &&
             payload?.get("type").str() == "task_complete" &&
             payload?.get("error") != null
-        if (!isClaudeRefusal && !isCodexRefusal) return null
+        if (record["type"].str() == "message") {
+            val msg = record["message"].obj() ?: return null
+            if (msg["role"].str() != "assistant" || msg["stopReason"].str() != "error" ||
+                QuotaWatcher.limitPhraseIn(msg["errorMessage"].str().orEmpty()) == null
+            ) return null
+        } else if (!isClaudeRefusal && !isCodexRefusal) return null
         if (QuotaWatcher.limitPhraseIn(line) == null) return null
         return record["timestamp"].str()?.let { runCatching { Instant.parse(it) }.getOrNull() }
     }

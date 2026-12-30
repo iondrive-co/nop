@@ -243,6 +243,9 @@ internal class SyncFiles(
             val home = account.homePath
             for (id in ids) {
                 when {
+                    account.provider.supportsPi && Pi.owns(id) -> {
+                        put(native.resolve("pi/$id.jsonl"), Pi.transcript(home, id))
+                    }
                     account.provider.usesClaude -> {
                         val transcript = Transcripts.find(account.provider, home, root.toFile(), id) ?: continue
                         put(native.resolve("claude").resolve("$id.jsonl"), transcript)
@@ -684,12 +687,18 @@ internal class SyncFiles(
         val native = inDir.resolve("native").resolve(sid)
         val home = account.homePath
         var failed = 0
+        if (account.provider.supportsPi) {
+            for (id in ids.filter(Pi::owns)) {
+                failed += copyFile(native.resolve("pi/$id.jsonl"), Pi.transcript(home, id),
+                    asideDir.resolve("pi"), now, replace = id in known)
+            }
+        }
         when {
             account.provider.usesClaude -> {
                 val from = native.resolve("claude")
                 val into = home.resolve("projects").resolve(ClaudeTailer.slug(root))
                 val aside = asideDir.resolve("claude")
-                for (id in ids) {
+                for (id in ids.filterNot(Pi::owns)) {
                     failed += copyFile(from.resolve("$id.jsonl"), into.resolve("$id.jsonl"), aside, now, replace = id in known)
                     failed += copyTree(from.resolve(id), into.resolve(id), aside.resolve(id), now, replace = id in known)
                 }
@@ -699,7 +708,7 @@ internal class SyncFiles(
                 val sessions = home.resolve(".codex").resolve("sessions")
                 for (file in regularFiles(from)) {
                     val rel = from.relativize(file).toString()
-                    val id = ids.firstOrNull { rel.endsWith("-$it.jsonl") }?.takeIf { ROLLOUT.matches(rel) }
+                    val id = ids.firstOrNull { !Pi.owns(it) && rel.endsWith("-$it.jsonl") }?.takeIf { ROLLOUT.matches(rel) }
                     if (id == null) {
                         Log.warn("sync: not placing $rel of tab $sid: it is not one of its conversations")
                         failed++
