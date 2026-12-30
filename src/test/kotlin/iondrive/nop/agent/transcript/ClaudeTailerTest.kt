@@ -176,6 +176,52 @@ class ClaudeTailerTest {
         assertFalse(finished.summary.isBlank())
     }
 
+    private fun bashResult(result: String): AgentEvent.ToolFinished {
+        val tailer = ClaudeTailer(Path.of("/nowhere"))
+        tailer.parse(
+            """{"type":"assistant","message":{"role":"assistant",""" +
+                """"content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"make test"}}]}}""",
+        )
+        return tailer.parse(result).filterIsInstance<AgentEvent.ToolFinished>().single()
+    }
+
+    @Test
+    fun `a failed command's exit code is read from its text when no field has it`() {
+        val finished = bashResult(
+            """{"type":"user","toolUseResult":"Error: Exit code 3","message":{"role":"user","content":[""" +
+                """{"type":"tool_result","tool_use_id":"toolu_1","is_error":true,"content":"Exit code 3\nparser broke"}]}}""",
+        )
+
+        assertEquals(3, finished.exitCode)
+        assertTrue(finished.isError)
+    }
+
+    @Test
+    fun `a command that finished without an error succeeded`() {
+        val finished = bashResult(
+            """{"type":"user","toolUseResult":{"stdout":"ok","interrupted":false},"message":{"role":"user","content":[""" +
+                """{"type":"tool_result","tool_use_id":"toolu_1","content":"ok"}]}}""",
+        )
+
+        assertEquals(0, finished.exitCode)
+    }
+
+    @Test
+    fun `a command still running, or refused before it ran, has no exit code`() {
+        val background = bashResult(
+            """{"type":"user","toolUseResult":{"stdout":"","backgroundTaskId":"t1"},"message":{"role":"user","content":[""" +
+                """{"type":"tool_result","tool_use_id":"toolu_1","content":"started"}]}}""",
+        )
+        val refused = bashResult(
+            """{"type":"user","message":{"role":"user","content":[""" +
+                """{"type":"tool_result","tool_use_id":"toolu_1","is_error":true,"content":"hook said no"}]}}""",
+        )
+
+        assertEquals(null, background.exitCode)
+        assertEquals(null, refused.exitCode)
+        assertTrue(refused.isError)
+    }
+
     // ── Locating and following ──
 
     private fun slugDir(config: Path, project: Path): Path =

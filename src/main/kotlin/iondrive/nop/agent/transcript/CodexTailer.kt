@@ -325,7 +325,9 @@ class CodexTailer(
                         if (parsed.isNotEmpty()) {
                             parsed
                         } else {
-                            listOf(AgentEvent.ToolStarted(callId, "Bash", Normalize.args(arguments(payload)), at))
+                            val args = Normalize.args(arguments(payload))
+                            if (args.isNotEmpty()) listOf(AgentEvent.ToolStarted(callId, "Bash", args, at))
+                            else scriptCommands(callId, inputStr, at)
                         }
                     } else {
                         val tool = Normalize.tool("openai", rawName)
@@ -345,7 +347,7 @@ class CodexTailer(
                         AgentEvent.ToolFinished(
                             callId = callId,
                             summary = Normalize.summarise(output),
-                            isError = exitCodeOf(output)?.let { it != 0 } ?: false,
+                            isError = exitCodeOf(output)?.let { it != 0 } ?: output.startsWith(SCRIPT_FAILED),
                             exitCode = exitCodeOf(output),
                             durationMs = callStartedAt.remove(callId)?.let { at - it },
                             at = at,
@@ -525,9 +527,7 @@ class CodexTailer(
                     events += AgentEvent.ToolStarted(callId, "Bash", mapOf("command" to cmd), at)
                 }
             }
-            if (events.none { it.tool == "Bash" }) {
-                events += AgentEvent.ToolStarted(callId, "Bash", emptyMap(), at)
-            }
+            if (events.none { it.tool == "Bash" }) events += scriptCommands(callId, code, at)
         }
 
         if (code.contains("tools.write_stdin")) {
@@ -565,6 +565,20 @@ class CodexTailer(
         }
 
         return events
+    }
+
+    /**
+     * The commands of a script that names none beside `exec_command`. Codex saves itself a helper
+     * (`store("sh", …)`) and from then on writes only `await eval(load("sh"))("make test")`, so the
+     * literal handed to the helper is the command. A literal followed by more than numbers belongs
+     * to some other kind of helper; for that, and anything else, the script itself says what ran.
+     */
+    private fun scriptCommands(callId: String, code: String, at: Long): List<AgentEvent.ToolStarted> {
+        val commands = HELPER_CALL_REGEX.findAll(code).map { m ->
+            unescapeJsString(m.groupValues.drop(1).first { it.isNotEmpty() })
+        }.filter { it.isNotBlank() }.toList()
+        return commands.ifEmpty { listOf(code.replaceFirst(SCRIPT_HEADER, "").trim().take(SCRIPT_LIMIT)) }
+            .map { AgentEvent.ToolStarted(callId, "Bash", mapOf("command" to it), at) }
     }
 
     private fun unescapeJsString(raw: String): String {
@@ -643,6 +657,9 @@ class CodexTailer(
         val EXIT_CODE = Regex("""(?:Process exited with code |"exit_code"\s*:\s*)(-?\d+)""")
         const val EXIT_CODE_SEARCH_CHARS = 1000
 
+        /** How a code-mode script that threw opens its result, which carries no exit code. */
+        const val SCRIPT_FAILED = "Script failed"
+
         val ADD_FILE_REGEX = Regex("""\*\*\*\s*Add File:\s*(.+)""")
         val UPDATE_FILE_REGEX = Regex("""\*\*\*\s*Update File:\s*(.+)""")
         val DELETE_FILE_REGEX = Regex("""\*\*\*\s*Delete File:\s*(.+)""")
@@ -653,6 +670,13 @@ class CodexTailer(
         val EXEC_CMD_REGEX = Regex("""["']?cmd["']?\s*:\s*"((?:[^"\\]|\\.)*+)"""")
         val EXEC_CMD_SQ_REGEX = Regex("""["']?cmd["']?\s*:\s*'((?:[^'\\]|\\.)*+)'""")
         val EXEC_CMD_BT_REGEX = Regex("""["']?cmd["']?\s*:\s*`((?:[^`\\]|\\.)*+)`""")
+        val HELPER_CALL_REGEX = Regex(
+            """eval\(\s*load\([^()]*\)\s*\)\(\s*(?:"((?:[^"\\]|\\.)++)"|'((?:[^'\\]|\\.)++)'|`((?:[^`\\]|\\.)++)`)\s*(?:,\s*\d+\s*)*+\)""",
+        )
+
+        /** The `// @exec: {…}` settings line a script can open with. */
+        val SCRIPT_HEADER = Regex("""^\s*//[^\n]*\n""")
+        const val SCRIPT_LIMIT = 500
         val WEB_QUERY_REGEX = Regex("""["']?q["']?\s*:\s*["'`]((?:[^"'`\\]|\\.)*+)["'`]""")
         val WEB_URL_REGEX = Regex("""["']?(?:url|ref_id)["']?\s*:\s*["'`]((?:[^"'`\\]|\\.)*+)["'`]""")
         val VIEW_IMAGE_REGEX = Regex("""["']?(?:path|file_path)["']?\s*:\s*["'`]((?:[^"'`\\]|\\.)*+)["'`]""")

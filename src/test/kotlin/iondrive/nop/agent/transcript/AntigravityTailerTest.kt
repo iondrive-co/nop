@@ -325,6 +325,36 @@ class AntigravityTailerTest {
         assertEquals("no such file", second.summary)
     }
 
+    @Test
+    fun `the newer names for the file tools read the same as the older ones`(@TempDir tmp: Path) {
+        val started = located(tmp).parse(
+            """{"step_index":3,"type":"PLANNER_RESPONSE","tool_calls":[""" +
+                """{"name":"read_file","args":{"EndLine":"120","Path":"\"/work/a.kt\"","StartLine":"1"}},""" +
+                """{"name":"write_file","args":{"Content":"\"x\"","Path":"\"/work/b.kt\""}},""" +
+                """{"name":"write_file","args":{"Append":"true","Content":"\"x\"","Path":"\"/work/c.kt\""}},""" +
+                """{"name":"edit_file","args":{"Path":"\"/work/d.kt\"","Target":"\"x\""}}]}""",
+        ).filterIsInstance<AgentEvent.ToolStarted>()
+
+        assertEquals(listOf("Read", "Write", "Edit", "Edit"), started.map { it.tool })
+        assertEquals(listOf("/work/a.kt", "/work/b.kt", "/work/c.kt", "/work/d.kt"), started.map { it.args["file_path"] })
+    }
+
+    @Test
+    fun `the newer wording of an exit code is read, but not from the middle of a line`(@TempDir tmp: Path) {
+        fun exitOf(body: String): Int? {
+            val tailer = located(tmp)
+            tailer.parse(
+                """{"step_index":3,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command","args":{"CommandLine":"\"make\""}}]}""",
+            )
+            return (tailer.parse("""{"step_index":4,"type":"GENERIC","content":"Created At: now\n$body"}""").single()
+                as AgentEvent.ToolFinished).exitCode
+        }
+
+        assertEquals(0, exitOf("Command exited with code 0.\\n\\nCommand output:\\nfine"))
+        assertEquals(4, exitOf("Command exited with code 4.\\n\\nCommand output:\\nbroken"))
+        assertEquals(null, exitOf("the log says Command exited with code 4"))
+    }
+
     /** A call left without a result row is over by the time the model speaks again. */
     @Test
     fun `calls still open when the model speaks again are closed`(@TempDir tmp: Path) {

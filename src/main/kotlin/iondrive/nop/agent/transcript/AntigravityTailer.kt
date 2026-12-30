@@ -172,7 +172,7 @@ class AntigravityTailer(
         record["tool_calls"].arr()?.forEachIndexed { i, element ->
             val call = element.obj() ?: return@forEachIndexed
             val name = call["name"].str() ?: return@forEachIndexed
-            val (tool, args) = neutral(name, decodedArgs(call["args"].obj()))
+            val (tool, args) = Normalize.antigravity(name, decodedArgs(call["args"].obj()))
             val callId = "${conversationId ?: "agy"}:$step.$i"
             blocks += Block.ToolCall(callId, tool, args)
             started += AgentEvent.ToolStarted(callId, tool, args, at)
@@ -233,27 +233,6 @@ class AntigravityTailer(
     }
 
     /**
-     * The call in the vocabulary the handoff reads — `Bash` for a command, `Write`/`Edit` for a
-     * file — so "files modified" and "commands run" come out of an agy session the same way they
-     * come out of the other two.
-     */
-    private fun neutral(name: String, args: Map<String, String>): Pair<String, Map<String, String>> {
-        fun pick(vararg pairs: Pair<String, String>) =
-            pairs.mapNotNull { (from, to) -> args[from]?.let { to to it.take(ARG_LIMIT) } }.toMap()
-        return when (name) {
-            "run_command" -> "Bash" to pick("CommandLine" to "command", "Cwd" to "workdir")
-            "view_file" -> "Read" to pick("AbsolutePath" to "file_path")
-            "write_to_file" -> "Write" to pick("TargetFile" to "file_path")
-            "replace_file_content", "multi_replace_file_content" -> "Edit" to pick("TargetFile" to "file_path")
-            "search_web" -> "WebSearch" to pick("query" to "query")
-            "read_url_content" -> "WebFetch" to pick("Url" to "url")
-            else -> name to args.filterKeys { it != "toolAction" }
-                .mapKeys { (key, _) -> if (key == "toolSummary") "description" else key }
-                .mapValues { it.value.take(ARG_LIMIT) }
-        }
-    }
-
-    /**
      * The conversation a prompt typed in this project during this run went to, when the process
      * cannot be asked. Only a line that names its conversation counts; the first prompt of a
      * conversation does not, and guessing it from another line is how a tab ends up in a sibling's.
@@ -286,10 +265,10 @@ class AntigravityTailer(
         /** How often a run already following a transcript looks for a conversation it moved to. */
         const val HELD_CHECK_MS = 1_000L
 
-        const val ARG_LIMIT = 500
-
         val USER_REQUEST = Regex("""<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>""", RegexOption.DOT_MATCHES_ALL)
-        val EXIT_CODE = Regex("""The command exited with code (-?\d+)""")
+
+        /** Older builds open with "The command exited…", newer ones with "Command exited…". */
+        val EXIT_CODE = Regex("""^\s*(?:The command|Command) exited with code (-?\d+)""", RegexOption.MULTILINE)
 
         /** The header lines the CLI opens every tool result with, which say nothing about it. */
         val STAMP = Regex("""^(Created At|Completed At): .*""")

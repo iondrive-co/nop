@@ -684,4 +684,45 @@ class CodexTailerTest {
             "interactive tailer must not adopt a headless exec rollout",
         )
     }
+
+    @Test
+    fun `a code-mode script that failed is an error, though it reports no exit code`() {
+        val finished = CodexTailer(Path.of("/nowhere")).parse(
+            """{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"c1",""" +
+                """"output":[{"type":"input_text","text":"Script failed\nWall time 0.1 seconds\nOutput:\nbad argument"}]}}""",
+        ).filterIsInstance<AgentEvent.ToolFinished>().single()
+
+        assertTrue(finished.isError)
+        assertEquals(null, finished.exitCode)
+    }
+
+    private fun commandsOf(script: String): List<String?> {
+        val input = kotlinx.serialization.json.JsonPrimitive(script).toString()
+        return CodexTailer(Path.of("/nowhere")).parse(
+            """{"type":"response_item","payload":{"type":"custom_tool_call","call_id":"c1","name":"exec","input":$input}}""",
+        ).filterIsInstance<AgentEvent.ToolStarted>().map {
+            assertEquals("Bash", it.tool)
+            it.args["command"]
+        }
+    }
+
+    @Test
+    fun `a command run through a helper the script stored earlier is still named`() {
+        assertEquals(listOf("make test"), commandsOf("""await eval(load("sh"))("make test")"""))
+        assertEquals(listOf("make \"all\""), commandsOf("""await eval(load('sh'))("make \"all\"", 720, 5000)"""))
+        assertEquals(listOf("make a", "make b"), commandsOf("await eval(load('s'))(`make a`);await eval(load('s'))('make b')"))
+        assertEquals(listOf("x".repeat(60_000)), commandsOf("await eval(load('s'))(`" + "x".repeat(60_000) + "`)"))
+    }
+
+    @Test
+    fun `a script whose command cannot be picked out is shown itself`() {
+        assertEquals(
+            listOf("""text(await tools.exec_command({cmd:load("job")}))"""),
+            commandsOf("// @exec: {}\n" + """text(await tools.exec_command({cmd:load("job")}))"""),
+        )
+        assertEquals(
+            listOf("""await eval(load("w"))("notes.md", "some text")"""),
+            commandsOf("""await eval(load("w"))("notes.md", "some text")"""),
+        )
+    }
 }

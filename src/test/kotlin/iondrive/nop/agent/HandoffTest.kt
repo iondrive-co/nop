@@ -274,6 +274,130 @@ class HandoffTest {
         assertTrue("combined build and tests failed" in summary(events = events))
     }
 
+    // -- A turn cut off by the switch --
+
+    /** A second request the agent worked on without writing a word, as Gemini usually does. */
+    private fun cutOff() = log() + listOf(
+        AgentEvent.UserMessage("Now find out why the importer is slow", at()),
+        AgentEvent.AssistantMessage(
+            listOf(
+                Block.Thinking("The importer opens the index once per row."),
+                Block.ToolCall("d1", "Read", mapOf("file_path" to "/project/importer.kt")),
+            ),
+            stopReason = "tool_use", at = at(),
+        ),
+        AgentEvent.ToolStarted("d1", "Read", mapOf("file_path" to "/project/importer.kt"), at()),
+        AgentEvent.ToolFinished("d1", "for (row in rows) openIndex()", at = at()),
+    )
+
+    @Test
+    fun `a cut-off turn hands over its notes, calls and results`() {
+        val turn = summary(events = cutOff()).substringAfter("## Unfinished Turn")
+
+        assertTrue("The importer opens the index once per row." in turn)
+        assertTrue("[Tool: Read] /project/importer.kt → for (row in rows) openIndex()" in turn, turn)
+        assertTrue("were not checked" in turn, "a model's reasoning must not read as established")
+        assertFalse("Only the Vultr path is wired up." in turn, "the finished turn's reasoning came along")
+    }
+
+    @Test
+    fun `an answer to an earlier request is not passed off as the state of the open one`() {
+        val remaining = summary(events = cutOff()).substringAfter("## Remaining Work")
+
+        assertTrue("the latest request is still open" in remaining)
+        assertTrue("answers an earlier one" in remaining)
+        assertFalse("The previous agent's last message was" in remaining)
+    }
+
+    @Test
+    fun `a finished turn has no unfinished section`() {
+        val finished = cutOff() + AgentEvent.AssistantMessage(
+            listOf(Block.Text("The index is now opened once.")), stopReason = "end_turn", at = at(),
+        )
+        val text = summary(events = finished)
+
+        assertFalse("## Unfinished Turn" in text)
+        assertFalse("still open" in text)
+        assertTrue("last message was:\n\nThe index is now opened once." in text)
+    }
+
+    @Test
+    fun `a usage-limit notice is not the agent's last message and does not finish its turn`() {
+        val text = summary(events = cutOff() + AgentEvent.AssistantMessage(
+            listOf(Block.Text("Sample limit reached")), stopReason = "stop_sequence", model = "<synthetic>", at = at(),
+        ))
+
+        assertFalse("Sample limit reached" in text.substringAfter("## Remaining Work").substringBefore("## Recent Conversation"))
+        assertTrue("The importer opens the index once per row." in text)
+    }
+
+    @Test
+    fun `an interruption the CLI files as a prompt is not a user instruction`() {
+        val text = summary(events = cutOff() + AgentEvent.UserMessage("[Request interrupted by user]", at()))
+
+        assertFalse("[Request interrupted by user]" in text)
+        assertTrue("Its final turn was interrupted" in text)
+    }
+
+    @Test
+    fun `a second handover keeps what the first agent found on the open request`() {
+        val text = summary(events = cutOff() + listOf(
+            AgentEvent.UserMessage(Handoff.seedPrompt(Provider.Anthropic, Path.of("/data/handoff-1.md")), at()),
+            AgentEvent.AssistantMessage(listOf(Block.Text("Reading the brief.")), stopReason = "tool_use", at = at()),
+        ))
+
+        assertTrue("The importer opens the index once per row." in text)
+    }
+
+    @Test
+    fun `a long cut-off turn stays inside the brief and keeps its newest steps`() {
+        val long = cutOff() + (1..300).flatMap { n ->
+            listOf(
+                AgentEvent.AssistantMessage(listOf(Block.Thinking("Finding $n. " + "detail ".repeat(200))), stopReason = "tool_use", at = at()),
+                AgentEvent.ToolStarted("l$n", "Read", mapOf("file_path" to "/project/part-$n.kt"), at()),
+                AgentEvent.ToolFinished("l$n", "contents ".repeat(50), at = at()),
+            )
+        }
+        val text = summary(events = long)
+
+        assertTrue(text.length <= Handoff.BRIEF_LIMIT)
+        assertTrue("Finding 300." in text)
+        assertTrue("/project/part-300.kt →" in text)
+        assertTrue("steps omitted here" in text)
+    }
+
+    @Test
+    fun `calls no message listed still reach the conversation`() {
+        val text = summary(events = listOf(
+            AgentEvent.UserMessage("Check the parser", at()),
+            AgentEvent.ToolStarted("x1", "Bash", mapOf("command" to "cat parser.kt"), at()),
+            AgentEvent.ToolFinished("x1", "ok", at = at()),
+            AgentEvent.AssistantMessage(listOf(Block.Text("It is fine.")), stopReason = "end_turn", at = at()),
+        ))
+
+        assertTrue("[Tool: Bash] cat parser.kt" in text.substringAfter("## Recent Conversation"))
+    }
+
+    @Test
+    fun `files in logs written under agy's newer names are still listed`() {
+        val text = summary(events = log() + listOf(
+            AgentEvent.ToolStarted("g1", "write_file", mapOf("Content" to "x", "Path" to "/project/new.kt"), at()),
+            AgentEvent.ToolFinished("g1", "Created file.", at = at()),
+        ))
+
+        assertTrue("- Created: `/project/new.kt`" in text)
+    }
+
+    @Test
+    fun `a failure with no exit code does not invent one`() {
+        val text = summary(events = log() + listOf(
+            AgentEvent.ToolStarted("f1", "Bash", mapOf("command" to "make lint"), at()),
+            AgentEvent.ToolFinished("f1", "refused", isError = true, at = at()),
+        ))
+
+        assertTrue("`make lint` — **failed**" in text)
+    }
+
     // -- The degraded path --
 
     private fun screenOnly() = listOf(
@@ -398,8 +522,8 @@ class HandoffTest {
     @Test
     fun `the longer history is available without being embedded in the brief`() {
         val marker = "A very early scanner observation"
-        val events = log() + AgentEvent.AssistantMessage(listOf(Block.Text(marker + " prose".repeat(3000))), at = at()) +
-            AgentEvent.AssistantMessage(listOf(Block.Text("Current result: scanner repaired.")), at = at())
+        val events = log() + AgentEvent.AssistantMessage(listOf(Block.Text(marker + " prose".repeat(3000))), stopReason = "end_turn", at = at()) +
+            AgentEvent.AssistantMessage(listOf(Block.Text("Current result: scanner repaired.")), stopReason = "end_turn", at = at())
         val written = Handoff.write("sample-${System.nanoTime()}", events, Provider.OpenAI)
         try {
             val history = written.path.resolveSibling(written.path.fileName.toString().removeSuffix(".md") + "-history.md")

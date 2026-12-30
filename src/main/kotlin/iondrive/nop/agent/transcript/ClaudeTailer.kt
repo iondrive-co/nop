@@ -36,6 +36,9 @@ class ClaudeTailer(private val configDir: Path) : Tailer {
     /** When each `tool_use` was issued, so its result can carry a duration. */
     private val toolStartedAt = ConcurrentHashMap<String, Long>()
 
+    /** Bash calls not answered yet: the only ones whose result can be read for an exit code. */
+    private val bashCalls = ConcurrentHashMap.newKeySet<String>()
+
     @Volatile
     private var currentSessionId: String? = null
 
@@ -252,14 +255,17 @@ class ClaudeTailer(private val configDir: Path) : Tailer {
             val block = element.obj() ?: return@mapNotNull null
             if (block["type"].str() != "tool_result") return@mapNotNull null
             val callId = block["tool_use_id"].str() ?: return@mapNotNull null
+            val text = resultText(block, toolResult)
+            val isError = block["is_error"].bool() || toolResult?.get("interrupted").bool()
             AgentEvent.ToolFinished(
                 callId = callId,
-                summary = Normalize.summarise(resultText(block, toolResult)),
-                isError = block["is_error"].bool() || toolResult?.get("interrupted").bool(),
-                // Only Bash records one. It is the difference between "ran the tests" and "ran the
+                summary = Normalize.summarise(text),
+                isError = isError,
+                // Only Bash has one. It is the difference between "ran the tests" and "ran the
                 // tests and they failed", which is most of what a handoff needs from a command.
                 exitCode = toolResult?.get("exitCode").int()
-                    ?: toolResult?.get("exit_code").int(),
+                    ?: toolResult?.get("exit_code").int()
+                    ?: if (bashCalls.remove(callId)) bashExitCode(text, isError, toolResult) else null,
                 durationMs = toolStartedAt.remove(callId)?.let { at - it },
                 at = at,
             )
@@ -289,6 +295,7 @@ class ClaudeTailer(private val configDir: Path) : Tailer {
                     blocks += Block.ToolCall(callId, tool, args)
                     started += AgentEvent.ToolStarted(callId, tool, args, at)
                     toolStartedAt[callId] = at
+                    if (tool == "Bash") bashCalls += callId
                 }
             }
         }
@@ -304,6 +311,18 @@ class ClaudeTailer(private val configDir: Path) : Tailer {
         // The turn first, then the calls it made: a reader going forwards sees the reasoning that
         // led to a call before the call.
         return listOf(turn) + started
+    }
+
+    /**
+     * The exit code of a Bash call, which the CLI keeps in no field: a failure opens its text with
+     * `Exit code N`, and a success says nothing. Null where neither is known — a refused call, one
+     * still running in the background, or one the CLI itself marked as not a plain success.
+     */
+    private fun bashExitCode(text: String, isError: Boolean, toolResult: JsonObject?): Int? {
+        if (isError) return BASH_EXIT_CODE.find(text)?.groupValues?.get(1)?.toIntOrNull()
+        val unsettled = UNSETTLED_TEXT.any { text.startsWith(it) } ||
+            UNSETTLED_FIELDS.any { toolResult?.get(it).str() != null }
+        return if (unsettled) null else 0
     }
 
     private fun usage(usage: JsonObject?): TokenUsage? {
@@ -393,6 +412,18 @@ class ClaudeTailer(private val configDir: Path) : Tailer {
 
         /** The [entrypoint] of a session typed into the TUI — the only kind nop runs. */
         const val INTERACTIVE = "cli"
+
+        private val BASH_EXIT_CODE = Regex("""^Exit code (-?\d+)""")
+
+        /** How the CLI opens the result of a command that has not finished. */
+        private val UNSETTLED_TEXT = listOf(
+            "Command running in background", "Command was moved to the background", "Command did not complete within",
+        )
+
+        /** Set when a command that was not an error did not plainly succeed either. */
+        private val UNSETTLED_FIELDS = listOf(
+            "backgroundTaskId", "timedOutAfterMs", "returnCodeInterpretation", "exitMeaning", "hiddenRunFailure",
+        )
 
         /** How long after a directory changes before a listing of it is trusted to stay current. */
         private const val SETTLE_MS = 1_000L

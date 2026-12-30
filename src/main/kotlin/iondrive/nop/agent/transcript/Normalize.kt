@@ -38,6 +38,31 @@ object Normalize {
         if (provider == "openai") CODEX_TOOLS[name] ?: name else name
 
     /**
+     * An `agy` call in the shared vocabulary. The CLI renamed its file tools in October 2026
+     * (`view_file` to `read_file`, and so on, with `Path` for the file), and a resumed conversation
+     * can hold both spellings, so both are read.
+     */
+    fun antigravity(name: String, args: Map<String, String>): Pair<String, Map<String, String>> {
+        fun pick(vararg pairs: Pair<String, String>) =
+            pairs.mapNotNull { (from, to) -> args[from]?.let { to to it.take(ARG_LIMIT) } }.toMap()
+        return when (name) {
+            "run_command" -> "Bash" to pick("CommandLine" to "command", "Cwd" to "workdir")
+            "view_file" -> "Read" to pick("AbsolutePath" to "file_path")
+            "read_file" -> "Read" to pick("Path" to "file_path")
+            "write_to_file" -> "Write" to pick("TargetFile" to "file_path")
+            // Appending adds to a file that is already there.
+            "write_file" -> (if (args["Append"] == "true") "Edit" else "Write") to pick("Path" to "file_path")
+            "replace_file_content", "multi_replace_file_content" -> "Edit" to pick("TargetFile" to "file_path")
+            "edit_file" -> "Edit" to pick("Path" to "file_path")
+            "search_web" -> "WebSearch" to pick("query" to "query")
+            "read_url_content" -> "WebFetch" to pick("Url" to "url")
+            else -> name to args.filterKeys { it != "toolAction" }
+                .mapKeys { (key, _) -> if (key == "toolSummary") "description" else key }
+                .mapValues { it.value.take(ARG_LIMIT) }
+        }
+    }
+
+    /**
      * The arguments worth keeping: enough to say what the call did, never the whole payload. A
      * summary carrying a 200-line `apply_patch` body is a summary nobody reads.
      */
@@ -53,14 +78,14 @@ object Normalize {
      * command for a shell, the pattern for a search.
      */
     fun describe(tool: String, args: Map<String, String>): String = when (tool) {
-        "Read", "Write", "Edit", "NotebookEdit" -> args["file_path"] ?: args["path"] ?: ""
+        "Read", "Write", "Edit", "NotebookEdit" -> args["file_path"] ?: args["path"] ?: args["notebook_path"] ?: ""
         "Bash" -> args["command"] ?: args["cmd"] ?: ""
         "Glob" -> args["pattern"] ?: ""
         "Grep" -> args["pattern"] ?: ""
         "Task", "Agent" -> args["description"] ?: args["prompt"] ?: ""
         "WebSearch" -> args["query"] ?: ""
         "WebFetch" -> args["url"] ?: ""
-        else -> args.values.firstOrNull { it.isNotBlank() } ?: ""
+        else -> args["description"]?.takeIf { it.isNotBlank() } ?: args.values.firstOrNull { it.isNotBlank() } ?: ""
     }.take(DESCRIBE_LIMIT)
 
     /** A tool result cut to something a summary can carry, with the middle dropped if need be. */
@@ -82,7 +107,7 @@ object Normalize {
 
     /** The argument names that say what a call did, across both providers' tool sets. */
     private val INTERESTING_ARGS = listOf(
-        "file_path", "path", "command", "cmd", "pattern", "query", "url",
+        "file_path", "path", "notebook_path", "command", "cmd", "pattern", "query", "url",
         "description", "prompt", "old_string", "new_string", "workdir",
     )
 

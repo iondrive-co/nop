@@ -1466,7 +1466,7 @@ class AgentSessionsTest {
         session.log.append(AgentEvent.UserMessage("Repair the settings parser", 1))
         val early = "Initial findings about the configuration format"
         val largeBody = "Parsed settings and recorded the relevant fields.\n".repeat(4_000)
-        session.log.append(AgentEvent.AssistantMessage(listOf(Block.Text(early + "\n" + largeBody)), at = 2))
+        session.log.append(AgentEvent.AssistantMessage(listOf(Block.Text(early + "\n" + largeBody)), stopReason = "end_turn", at = 2))
         session.log.append(AgentEvent.ToolStarted("check", "Bash", mapOf("command" to "make test"), 3))
         session.log.append(AgentEvent.ToolFinished("check", exitCode = 0, at = 4))
         session.log.append(AgentEvent.AssistantMessage(listOf(Block.Text("Next, verify the defaults.")), at = 5))
