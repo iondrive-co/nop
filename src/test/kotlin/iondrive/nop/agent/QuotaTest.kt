@@ -1,6 +1,7 @@
 package iondrive.nop.agent
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -36,6 +37,7 @@ class QuotaTest {
         "credit_balance is insufficient",
         "rate limit exceeded",
         "Individual quota reached.",
+        "Quota limit reached",
         "quota exceeded",
         "quota has been exceeded",
         "insufficient credits",
@@ -166,6 +168,36 @@ class QuotaTest {
     fun `a limit on a side feature is not the account running out`() {
         assertNull(fire("image generation quota exceeded, try again later: deadline\n"))
         assertNull(fire("Your image generation quota has been exceeded. Please try again later.\n"))
+    }
+
+    private val prompt = listOf("─".repeat(40), ">", "─".repeat(40))
+
+    private val menu = listOf(
+        "Antigravity CLI  quota limit reached",
+        "Quota limit reached  (Example plan)",
+        "",
+        "> Upgrade your plan",
+        "  Add AI credits",
+        "  Switch model",
+        "  Not now",
+        "  Wait until quota resets 4:05 PM",
+        "",
+    )
+
+    @Test
+    fun `Antigravity's quota menu is read off the screen with its reset time`() {
+        val hit = fire(menu.joinToString("\n"))!!
+        val now = Instant.parse("2026-03-02T15:00:00Z")
+        val read = QuotaWatcher.withMenu(hit, prompt + menu, now, ZoneOffset.UTC)
+        assertTrue(read.menu)
+        assertEquals(Instant.parse("2026-03-02T16:05:00Z"), read.resetsAt)
+    }
+
+    @Test
+    fun `the quota menu's words above a prompt are not the menu`() {
+        assertFalse(QuotaWatcher.menuOpen(menu + prompt))
+        assertFalse(QuotaWatcher.menuOpen(prompt))
+        assertFalse(QuotaWatcher.menuOpen(listOf("Quota limit reached")))
     }
 
     @Test

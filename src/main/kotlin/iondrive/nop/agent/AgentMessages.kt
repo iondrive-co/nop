@@ -550,6 +550,9 @@ object AgentMessages {
                 else -> null
             }
             s.activity == Activity.Asking -> "the question it is asking has been answered"
+            // The Enter that sends a message would pick the menu's first choice, which is to upgrade.
+            s.account.provider == Provider.Antigravity && QuotaWatcher.menuOpen(terminal.screenText()) ->
+                "its quota menu has been closed"
             terminal.submitting -> "nop has finished typing another message into it"
             // The user's rule: messages go in as soon as they have stopped typing, mid-turn or not.
             // Holding them for the end of the turn left them unread for hours in a long one, while

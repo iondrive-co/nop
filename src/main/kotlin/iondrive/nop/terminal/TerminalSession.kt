@@ -194,7 +194,10 @@ class TerminalSession private constructor(
         return lines
     }
 
-    internal fun modelPickerOpen(): Boolean = modelPickerVisible(screenLines().map { it.text })
+    /** The rows on the screen now, as drawn; empty before the terminal has a widget. */
+    internal fun screenText(): List<String> = screenLines().map { it.text }
+
+    internal fun modelPickerOpen(): Boolean = modelPickerVisible(screenText())
 
     internal fun codexStartupQuestion(): String? = codexStartupQuestion(screenLines().map { it.text })
 

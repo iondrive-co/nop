@@ -351,7 +351,12 @@ class AgentSession(
         val firedOn = run
         SwingUtilities.invokeLater {
             if (run !== firedOn || ended) return@invokeLater
-            javax.swing.Timer(QUOTA_SETTLE_MS) { if (run === firedOn && !ended) onQuotaWall(hit) }
+            javax.swing.Timer(QUOTA_SETTLE_MS) {
+                if (run === firedOn && !ended) {
+                    val antigravity = firedOn.account.provider == Provider.Antigravity
+                    onQuotaWall(if (antigravity) QuotaWatcher.withMenu(hit, firedOn.session.screenText()) else hit)
+                }
+            }
                 .apply { isRepeats = false }
                 .start()
         }
@@ -1068,12 +1073,18 @@ class AgentSession(
             since = waitedOutAt?.let { maxOf(it, current.startedAt) } ?: current.startedAt,
             now = now,
         )
+        // `agy` files no refusal nop can read, but stopping at its quota menu is one: the CLI is not
+        // showing the words, it is waiting on them, whatever a reading minutes old says is left.
+        val refused = verdict == QuotaEcho.Verdict.Refused || hit.menu
+        // The menu can stay on screen, or be redrawn, long after its wall was dealt with. It is a new
+        // wall only if something was sent to the CLI in between.
+        val newMenu = hit.menu && waitedOutAt != null && current.session.lastSubmitAt > waitedOutAt.toEpochMilli()
         // After a wait for a reset, the screen is no evidence of its own. Claude Code carries on by
         // itself once the window resets, its redraw can put the old wall back in front of the
         // re-armed watcher, and a usage reading taken before the reset still reads spent — which
         // would hand the session over seconds after it started working again. Only a CLI that files
         // its refusals is waited for, so a new wall files a new refusal and reads as Refused.
-        if (waitedOutAt != null && verdict != QuotaEcho.Verdict.Refused) {
+        if (waitedOutAt != null && verdict != QuotaEcho.Verdict.Refused && !newMenu) {
             Log.info(
                 "ignoring a usage-limit phrase on ${current.account.name}: it is the wall this run " +
                     "waited out at $waitedOutAt, redrawn, and the CLI has filed no refusal since — ${forLog(hit.line)}",
@@ -1081,7 +1092,7 @@ class AgentSession(
             quotaWatcher.reset()
             return
         }
-        if (verdict != QuotaEcho.Verdict.Refused && runOut == false && hit.resetsIn == null) {
+        if (!refused && runOut == false && hit.resetsIn == null) {
             Log.warn(
                 "ignoring a usage-limit phrase on ${current.account.name}: the account still has " +
                     "quota, so this is output the agent was showing rather than the vendor " +
@@ -1092,7 +1103,7 @@ class AgentSession(
             quotaWatcher.reset()
             return
         }
-        val why = when (verdict) {
+        val why = if (hit.menu) "the CLI is stopped at its quota menu" else when (verdict) {
             QuotaEcho.Verdict.Refused -> "the CLI filed the refusal"
             QuotaEcho.Verdict.Said -> {
                 Log.warn(

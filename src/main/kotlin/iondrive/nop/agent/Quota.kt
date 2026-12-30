@@ -21,6 +21,9 @@ import java.time.ZoneId
  * [resetsAt] is the clock time the CLI printed for its window turning over — Claude Code's
  * "resets 10:10am (Europe/London)" — and says only when the wall ends, not which allowance it is,
  * so it times a wait without weighing in on whether to hand over.
+ *
+ * [menu] is true when the CLI is sitting at its own menu about the wall, read off the drawn screen:
+ * see [QuotaWatcher.withMenu].
  */
 data class QuotaHit(
     val kind: String,
@@ -28,6 +31,7 @@ data class QuotaHit(
     val matched: String = "",
     val resetsIn: Duration? = null,
     val resetsAt: Instant? = null,
+    val menu: Boolean = false,
 )
 
 /**
@@ -383,6 +387,8 @@ class QuotaWatcher(private val onHit: (QuotaHit) -> Unit) {
                 // is a third one, minutes long, that no reading here sees. The countdown on the end is the only
                 // thing that says so, and it is read separately: see [resetsInFrom].
                 """\bquota\s+reached\b""",
+                // The title of the menu `agy` stops at instead since it grew one: see [withMenu].
+                """\bquota\s+limit\s+reached\b""",
                 // Generic, and common to both.
                 """\bquota\s+exceeded\b""",
                 """\bquota\s+has\s+been\s+exceeded\b""",
@@ -469,6 +475,45 @@ class QuotaWatcher(private val onHit: (QuotaHit) -> Unit) {
             val todayInstant = today.toInstant()
             if (todayInstant.isBefore(now)) today.plusDays(1).toInstant() else todayInstant
         }
+
+        /**
+         * Whether [screen], the rows `agy` has drawn, is stopped at its "Quota limit reached" menu
+         * (upgrade, add credits, switch model, not now).
+         *
+         * The menu takes the place of the prompt at the bottom of the screen. The same words in a file
+         * or a reply the agent is showing have the prompt under them, inside its two rules, so a rule
+         * anywhere below the title means this is not the menu.
+         */
+        internal fun menuOpen(screen: List<String>): Boolean = menuWaitRow(screen) != null
+
+        /**
+         * [hit] with what `agy`'s quota menu adds to it when [screen] is stopped there, else [hit] as
+         * it was. The time the window resets is on a row of its own, away from the phrase that
+         * matched, so it is read from the drawn screen rather than from the output going past.
+         */
+        internal fun withMenu(
+            hit: QuotaHit,
+            screen: List<String>,
+            now: Instant = Instant.now(),
+            zone: ZoneId = ZoneId.systemDefault(),
+        ): QuotaHit {
+            val row = menuWaitRow(screen) ?: return hit
+            return hit.copy(menu = true, resetsAt = resetsAtFrom(row, now, zone) ?: hit.resetsAt)
+        }
+
+        /** The menu's "Wait until quota resets 11:22 PM" row, or null when the menu is not open. */
+        private fun menuWaitRow(screen: List<String>): String? {
+            val rows = screen.map { it.replace('\u0000', ' ').trim() }
+            val title = rows.indexOfLast { MENU_TITLE.containsMatchIn(it) }
+            if (title < 0) return null
+            val below = rows.drop(title + 1)
+            if (below.any { it.startsWith(PROMPT_RULE) }) return null
+            return below.firstOrNull { MENU_WAIT.containsMatchIn(it) }
+        }
+
+        private val MENU_TITLE = Regex("""^quota\s+limit\s+reached\b""", RegexOption.IGNORE_CASE)
+        private val MENU_WAIT = Regex("""^wait\s+until\s+quota\s+resets\b""", RegexOption.IGNORE_CASE)
+        private const val PROMPT_RULE = "──────────"
 
         /** A 12-hour clock reading as a time of day, or null when it is no such time. */
         private fun clockTime(hours: String, minutes: String, meridiem: String): LocalTime? {

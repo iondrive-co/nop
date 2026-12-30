@@ -1256,6 +1256,26 @@ class AgentSessionsTest {
         assertEquals("google-alpha", session.autoHandover?.from)
     }
 
+    @Test
+    fun `Antigravity stopped at its quota menu is handed over though the reading has room`(@TempDir tmp: Path) {
+        val google = Account(
+            "google-alpha",
+            Provider.Antigravity,
+            "/homes/google-alpha",
+            handoverTo = "codex-bravo",
+        )
+        val codex = Account("codex-bravo", Provider.OpenAI, "/homes/codex-bravo")
+        val state = sessions()
+        state.handoverTarget = { from -> listOf(google, codex).handoverTarget(from) }
+        state.hasRunOut = { false }
+        val session = state.open(tmp.toFile(), google)
+
+        session.onQuotaWall(QuotaHit("usage limit", "Quota limit reached", matched = "Quota limit reached", menu = true))
+
+        assertEquals("codex-bravo", session.account.name)
+        assertEquals("google-alpha", session.autoHandover?.from)
+    }
+
     /**
      * The other half of that: the reading only stands aside for a wall that timed itself. A phrase
      * with no countdown on it, on an account with quota, is the false positive this all exists to
