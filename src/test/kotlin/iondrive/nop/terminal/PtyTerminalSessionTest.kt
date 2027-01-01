@@ -400,6 +400,31 @@ class PtyTerminalSessionTest {
             assertTrue("Serving HTTP" in out, "relaunch failed to rebind port $port; output was: $out")
         }
 
+    /** Draws a menu, then says what the one key it was sent was. Typing into it would pick a row. */
+    private val menuProgram = "stty raw -echo; printf 'Pick a colour\\r\\n> Red\\r\\n  Blue\\r\\n'; " +
+        "key=\$(dd bs=1 count=1 2>/dev/null | od -An -tx1 | tr -d ' '); " +
+        "printf '\\033[2J\\033[Hkey:%s\\r\\n' \"\$key\"; sleep 30"
+
+    @Test
+    fun `a menu on the screen is closed with one Esc`() {
+        assumeFalse(GraphicsEnvironment.isHeadless(), "needs a display to build the widget")
+        val session = TerminalSession.agent(listOf("sh", "-c", menuProgram), emptyMap(), File("/"), "sample")
+        val open = { rows: List<String> -> rows.any { "Pick a colour" in it } }
+        try {
+            SwingUtilities.invokeAndWait { session.getOrCreateWidget(Color.BLACK, Color.WHITE, Color.BLUE) }
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+            while (!open(session.screenText()) && System.nanoTime() < deadline) Thread.sleep(20)
+            assertTrue(open(session.screenText()), "the menu never appeared")
+
+            val closed = java.util.concurrent.CompletableFuture<Boolean>()
+            SwingUtilities.invokeAndWait { session.closeWithEsc(open) { closed.complete(it) } }
+            assertTrue(closed.get(10, TimeUnit.SECONDS))
+            assertTrue(session.screenText().any { "key:1b" in it }, session.screenText().joinToString("\n"))
+        } finally {
+            session.killAndWait()
+        }
+    }
+
     private fun commandExists(cmd: String): Boolean =
         System.getenv("PATH").orEmpty().split(File.pathSeparator).any { File(it, cmd).canExecute() }
 

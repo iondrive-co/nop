@@ -182,6 +182,7 @@ class QuotaTest {
         "  Not now",
         "  Wait until quota resets 4:05 PM",
         "",
+        "Keyboard: ↑/↓ navigate  enter select  esc close",
     )
 
     @Test

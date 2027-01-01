@@ -797,6 +797,22 @@ class AgentSession(
             scheduleResume(current, wait.copy(resumeAt = next ?: now.plus(RESUME_RECHECK), resetKnown = next != null), now)
             return
         }
+        // `agy` sits at its quota menu until someone closes it, reset or no reset, and nothing can be
+        // typed to it there. Esc is the menu's own "not now".
+        if (current.account.provider == Provider.Antigravity && QuotaWatcher.menuOpen(current.session.screenText())) {
+            Log.info("closing ${current.account.name}'s quota menu to resume it")
+            current.session.closeWithEsc(QuotaWatcher::menuOpen) { closed ->
+                // The user may have called the wait off, or the tab moved on, while the menu closed.
+                if (run !== current || ended || resumeWait !== wait) return@closeWithEsc
+                if (closed) {
+                    resumeIfDue()
+                } else {
+                    Log.warn("${current.account.name}'s quota menu did not close; trying again")
+                    scheduleResume(current, wait.copy(resumeAt = Instant.now().plus(RESUME_RETRY)), Instant.now())
+                }
+            }
+            return
+        }
         val notYet = AgentMessages.waitReason(this, now.toEpochMilli())
         if (notYet != null) {
             Log.info("${current.account.name} is due to resume, but not until $notYet")

@@ -611,6 +611,26 @@ class TerminalSession private constructor(
         }.apply { isRepeats = false; start() }
     }
 
+    /**
+     * Presses Esc once to close what [open] finds on the screen, and tells [onDone] whether it went.
+     * Nothing is pressed when it is not there: Esc at a prompt would interrupt the program's work.
+     */
+    internal fun closeWithEsc(open: (List<String>) -> Boolean, onDone: (Boolean) -> Unit) {
+        if (!open(screenText())) { onDone(true); return }
+        if (!running || !write(ESC_KEY)) { onDone(false); return }
+        awaitClosed(open, onDone, 1)
+    }
+
+    private fun awaitClosed(open: (List<String>) -> Boolean, onDone: (Boolean) -> Unit, attempt: Int) {
+        javax.swing.Timer(CLOSE_POLL_MS) {
+            when {
+                !open(screenText()) -> onDone(running)
+                running && attempt < CLOSE_POLLS -> awaitClosed(open, onDone, attempt + 1)
+                else -> onDone(false)
+            }
+        }.apply { isRepeats = false; start() }
+    }
+
     /** Boots a fresh Codex thread through its composer; established threads use the control socket. */
     internal fun submitToComposer(text: String, onEntered: (Boolean) -> Unit, attempt: Int = 0) {
         if (attempt == 0) submitting = true
@@ -1011,6 +1031,9 @@ class TerminalSession private constructor(
         /** Ctrl+S, which Claude Code binds to stashing the prompt (`chat:stash`), and how long it gets to do it. */
         private const val STASH_DRAFT = "\u0013"
         private const val STASH_POLL_MS = 100
+        private const val ESC_KEY = "\u001b"
+        private const val CLOSE_POLL_MS = 200
+        private const val CLOSE_POLLS = 15
         private const val STASH_POLLS = 15
 
         /**
