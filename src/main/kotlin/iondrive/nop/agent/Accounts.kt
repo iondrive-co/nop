@@ -130,9 +130,18 @@ data class AgentConfig(
      * itself, as the paths are its own.
      */
     val syncProjects: List<String> = emptyList(),
-    /** Shared by Codex and local models only when launched through Pi. */
-    val piPrompt: PiPrompt = PiPrompt(),
+    /** Each project's prompt for Codex and local models launched through Pi, by repository root. */
+    val piPrompts: Map<String, PiPrompt> = emptyMap(),
 ) {
+    /** What Pi is told in the project at [root]. */
+    fun piPromptFor(root: Path): PiPrompt = piPrompts[normalRoot(root).toString()] ?: PiPrompt()
+
+    /** This config with [prompt] for the project at [root]; a blank one leaves no entry. */
+    fun withPiPrompt(root: Path, prompt: PiPrompt): AgentConfig {
+        val key = normalRoot(root).toString()
+        return copy(piPrompts = if (prompt.text.isBlank()) piPrompts - key else piPrompts + (key to prompt))
+    }
+
     /** Whether the repository at [root] is one of the [syncProjects]. */
     fun syncs(root: Path): Boolean {
         val want = normalRoot(root)

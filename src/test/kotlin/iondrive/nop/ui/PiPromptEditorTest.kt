@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.dp
 import iondrive.nop.agent.PiPrompt
 import org.jetbrains.jewel.intui.standalone.theme.IntUiTheme
 import java.awt.EventQueue
+import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -33,7 +34,10 @@ class PiPromptEditorTest {
             val scene = ImageComposeScene(640, 450, Density(1f)) {
                 IntUiTheme(isDark = false) {
                     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        PiPromptEditor(initial, onSave = { saved = it }, onCancel = { cancelled = true })
+                        PiPromptEditor(
+                            File("/work/orchard"), initial,
+                            onSave = { saved = it }, onCancel = { cancelled = true },
+                        )
                     }
                 }
             }

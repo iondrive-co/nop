@@ -8,6 +8,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
+import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.UUID
@@ -65,7 +66,7 @@ internal object Pi {
         AddressGuard.writeIfChanged(extension(root), source.replace("\"@@PYTHON@@\"", JsonPrimitive(python).toString()), "rw-------")
     }
 
-    fun command(account: Account, seed: String?, resumeId: String?, isPrivate: Boolean): AgentCommand {
+    fun command(account: Account, projectDir: File, seed: String?, resumeId: String?, isPrivate: Boolean): AgentCommand {
         require(account.provider.supportsPi)
         val id = resumeId ?: "pi-${UUID.randomUUID()}"
         val file = transcript(account.homePath, id)
@@ -82,11 +83,13 @@ internal object Pi {
             }
             account.provider.reasoningLevels.firstOrNull { it.equals(account.reasoning, ignoreCase = true) }
                 ?.let { addAll(listOf("--thinking", it)) }
-            val prompt = Accounts.load().piPrompt
+            val prompt = Accounts.load().piPromptFor(projectDir.toPath())
             if (prompt.text.isNotBlank()) {
                 // Pi accepts either literal text or a path. A file keeps the text out of argv
                 // and prevents prompts that happen to name a file from reading it instead.
-                val path = account.homePath.resolve(".pi/nop-prompt.md").toAbsolutePath()
+                // One per project, as projects sharing an account can start at the same moment.
+                val path = account.homePath.resolve(".pi/nop-prompts")
+                    .resolve(SharedMemory.projectFile(projectDir.toPath()).fileName).toAbsolutePath()
                 writeAtomically(path, prompt.text)
                 addAll(listOf(if (prompt.replace) "--system-prompt" else "--append-system-prompt", path.toString()))
             }

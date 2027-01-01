@@ -214,7 +214,7 @@ fun AccountsDialog(
         ) {
             OutlinedButton(onClick = { adding = true }) { Text("Add account") }
             OutlinedButton(onClick = { showingUsage = true }) { Text("Show usage") }
-            OutlinedButton(onClick = { editingPiPrompt = true }) { Text("Pi system prompt") }
+            if (project != null) OutlinedButton(onClick = { editingPiPrompt = true }) { Text("Pi system prompt") }
             Spacer(Modifier.weight(1f))
             DefaultButton(onClick = onClose) { Text("Done") }
         }
@@ -231,12 +231,13 @@ fun AccountsDialog(
             )
         }
 
-        if (editingPiPrompt) {
+        if (editingPiPrompt && project != null) {
             DialogFrame(title = "Pi system prompt", onClose = { editingPiPrompt = false }, size = DpSize(680.dp, 540.dp)) {
                 PiPromptEditor(
-                    prompt = draft.piPrompt,
+                    project = project,
+                    prompt = draft.piPromptFor(project.toPath()),
                     onSave = { prompt ->
-                        update(draft.copy(piPrompt = prompt))
+                        update(draft.withPiPrompt(project.toPath(), prompt))
                         editingPiPrompt = false
                     },
                     onCancel = { editingPiPrompt = false },
@@ -255,13 +256,21 @@ fun AccountsDialog(
     }
 }
 
-/** Keep the draft local until Save, including when the user tries restoring the default. */
+/** [project]'s own prompt. Keep the draft local until Save, including when the user tries restoring the default. */
 @Composable
-internal fun ColumnScope.PiPromptEditor(prompt: PiPrompt, onSave: (PiPrompt) -> Unit, onCancel: () -> Unit) {
+internal fun ColumnScope.PiPromptEditor(
+    project: File,
+    prompt: PiPrompt,
+    onSave: (PiPrompt) -> Unit,
+    onCancel: () -> Unit,
+) {
     val text = rememberTextFieldState(prompt.text)
     var replace by remember { mutableStateOf(prompt.replace) }
-    Text("Pi system prompt", fontWeight = FontWeight.SemiBold)
-    Text("Applies to all projects when you start, resume or hand over a Codex or local session using Pi.", color = AgentMuted)
+    Text("Pi system prompt for the ${project.name} project", fontWeight = FontWeight.SemiBold)
+    Text(
+        "Only for ${ShortPath.of(project.toPath())}. Applies when you start, resume or hand over a Codex or local session using Pi.",
+        color = AgentMuted,
+    )
     Text("Default opening in Pi 1.12", fontWeight = FontWeight.SemiBold)
     Text("You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.")
     CheckboxRow(text = "Replace Pi’s built-in prompt", checked = replace, onCheckedChange = { replace = it })

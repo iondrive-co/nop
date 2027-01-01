@@ -93,7 +93,7 @@ class PiTest {
     }
 
     @Test
-    fun `Pi applies the shared prompt on launch and resume and keeps private instructions last`() {
+    fun `Pi applies the project prompt on launch and resume and keeps private instructions last`() {
         val previous = Settings.configRoot
         try {
             Settings.configRoot = dir.resolve("config")
@@ -104,8 +104,8 @@ class PiTest {
                 assertFalse("--system-prompt" in launch.argv || "--append-system-prompt" in launch.argv)
                 for (replace in listOf(false, true)) {
                     val prompt = PiPrompt(text, replace)
-                    Accounts.save(AgentConfig(piPrompt = prompt))
-                    assertEquals(prompt, Accounts.load().piPrompt)
+                    Accounts.save(AgentConfig().withPiPrompt(dir, prompt))
+                    assertEquals(prompt, Accounts.load().piPromptFor(dir))
                     val flag = if (replace) "--system-prompt" else "--append-system-prompt"
                     for (resume in listOf(null, launch.nativeSessionId)) {
                         val args = Spawn.command(account, dir.toFile(), seed = "Proceed", resumeId = resume).argv
@@ -123,6 +123,32 @@ class PiTest {
                 val reset = Spawn.command(account, dir.toFile(), resumeId = launch.nativeSessionId)
                 assertFalse("--system-prompt" in reset.argv || "--append-system-prompt" in reset.argv)
             }
+        } finally {
+            Settings.configRoot = previous
+        }
+    }
+
+    @Test
+    fun `each project has its own Pi prompt, in its own file`() {
+        val previous = Settings.configRoot
+        try {
+            Settings.configRoot = dir.resolve("config")
+            val account = account(Provider.OpenAI)
+            val (orchard, garden, meadow) = listOf("orchard", "garden", "meadow").map { dir.resolve(it) }
+            Accounts.save(
+                AgentConfig().withPiPrompt(orchard, PiPrompt("Prune first.")).withPiPrompt(garden, PiPrompt("Water first.", replace = true)),
+            )
+            fun promptFile(root: Path, flag: String) =
+                Spawn.command(account, root.toFile()).argv.let { Path.of(it[it.indexOf(flag) + 1]) }
+            val first = promptFile(orchard, "--append-system-prompt")
+            val second = promptFile(garden, "--system-prompt")
+            assertEquals("Prune first.", Files.readString(first))
+            assertEquals("Water first.", Files.readString(second))
+            val none = Spawn.command(account, meadow.toFile()).argv
+            assertFalse("--system-prompt" in none || "--append-system-prompt" in none)
+            val cleared = Accounts.load().withPiPrompt(orchard, PiPrompt())
+            assertEquals(PiPrompt(), cleared.piPromptFor(orchard))
+            assertEquals(PiPrompt("Water first.", replace = true), cleared.piPromptFor(garden))
         } finally {
             Settings.configRoot = previous
         }
