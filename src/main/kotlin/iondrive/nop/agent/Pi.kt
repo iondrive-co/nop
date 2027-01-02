@@ -35,7 +35,7 @@ internal object Pi {
 
     // A separate profile ignores any login from an older Pi run. Only the selected
     // native Codex home supplies credentials, including after a resume or handover.
-    private fun profile(account: Account, id: String): Path =
+    internal fun profile(account: Account, id: String): Path =
         if (account.provider == Provider.Local) account.homePath.resolve(".pi/local").resolve(id)
         else account.homePath.resolve(".pi/nop-codex")
 

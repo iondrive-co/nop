@@ -1621,6 +1621,7 @@ class AgentSession(
                     // A resume can bypass the card, including after logout on this machine.
                     if (account.usePi && account.provider == Provider.OpenAI) Pi.requireCodexLogin(account)
                     val ready = if (account.provider == Provider.Local) LocalModel.prepare(own, command, projectDir, isPrivate) else command
+                    if (account.usePi && isPrivate) PiTools.provide(Pi.profile(own, checkNotNull(command.nativeSessionId)))
                     privateRun?.wrap(ready, account, projectDir) ?: ready
                 }
             } else null,

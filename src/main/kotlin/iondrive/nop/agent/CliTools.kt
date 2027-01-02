@@ -29,14 +29,17 @@ object CliTools {
     /** A nop-specific install can coexist with a shell launcher that forces a shared Pi profile. */
     fun locatePi(): Path? = PiInstaller.locate(Accounts.dataRoot()) ?: locate("pi")
 
+    /** [name] where a program nop starts would find it by that name alone. */
+    internal fun onPath(name: String): Path? = System.getenv("PATH").orEmpty()
+        .split(File.pathSeparator)
+        .asSequence()
+        .filter { it.isNotBlank() }
+        .map { File(it, name) }
+        .firstOrNull { it.canExecute() }
+        ?.toPath()
+
     private fun locate(name: String): Path? {
-        val onPath = System.getenv("PATH").orEmpty()
-            .split(File.pathSeparator)
-            .asSequence()
-            .filter { it.isNotBlank() }
-            .map { File(it, name) }
-            .firstOrNull { it.canExecute() }
-        if (onPath != null) return onPath.toPath()
+        onPath(name)?.let { return it }
 
         val home = System.getProperty("user.home")
         return EXTRA_BIN_DIRS

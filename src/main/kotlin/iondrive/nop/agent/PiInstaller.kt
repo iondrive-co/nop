@@ -87,14 +87,7 @@ internal object PiInstaller {
         val bin = binary.parent
         val staging = Files.createTempDirectory(Files.createDirectories(bin.parent), ".install-")
         try {
-            val archive = staging.resolve(release.archive)
-            download(release.url, archive)
-            check(Updater.sha256(archive) == release.sha256) { "The Pi download failed its checksum." }
-            val unpack = CliUpdates.runCommand(
-                ProcessBuilder("tar", "-xzf", archive.toString(), "-C", staging.toString(), "--no-same-owner"),
-                Duration.ofMinutes(1),
-            )
-            check(unpack.success) { "Could not unpack Pi (${unpack.detail})." }
+            fetch("Pi", release.url, release.sha256, staging, download)
             val program = staging.resolve("pi/pi")
             check(isExecutable(program)) { "The Pi release contained no executable." }
             val probe = CliUpdates.runCommand(
@@ -117,7 +110,19 @@ internal object PiInstaller {
         }
     }
 
-    private fun download(url: URI, into: Path) {
+    /** Downloads the `.tar.gz` of [name] at [url] and unpacks it in [staging]. Throws unless it is the one [sha256] names. */
+    internal fun fetch(name: String, url: URI, sha256: String, staging: Path, download: (URI, Path) -> Unit) {
+        val archive = staging.resolve("download.tar.gz")
+        download(url, archive)
+        check(Updater.sha256(archive) == sha256) { "The $name download failed its checksum." }
+        val unpack = CliUpdates.runCommand(
+            ProcessBuilder("tar", "-xzf", archive.toString(), "-C", staging.toString(), "--no-same-owner"),
+            Duration.ofMinutes(1),
+        )
+        check(unpack.success) { "Could not unpack $name (${unpack.detail})." }
+    }
+
+    internal fun download(url: URI, into: Path) {
         val connection = (url.toURL().openConnection() as HttpURLConnection).apply {
             connectTimeout = 15_000
             readTimeout = 30_000
