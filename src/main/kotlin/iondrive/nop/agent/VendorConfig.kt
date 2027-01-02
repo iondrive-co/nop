@@ -57,7 +57,7 @@ internal object VendorConfig {
         when (account.provider) {
             Provider.Local -> settle(account.homePath.resolve(".claude.json"))
             Provider.Anthropic -> {
-                if (!Files.isRegularFile(account.credentialFile)) return
+                if (!Login.hasCredentials(account)) return
                 settle(account.homePath.resolve(".claude.json"))
             }
             // The same first-run problem and more besides — which token store the CLI will use is

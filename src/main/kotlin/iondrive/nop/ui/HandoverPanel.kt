@@ -43,6 +43,7 @@ import iondrive.nop.agent.CliTools
 import iondrive.nop.agent.DEFAULT_CHOICE
 import iondrive.nop.agent.HandoverDraft
 import iondrive.nop.agent.Pi
+import iondrive.nop.agent.PiInstaller
 import iondrive.nop.agent.PrivateRun
 import iondrive.nop.agent.Provider
 import iondrive.nop.agent.UsageReading
@@ -232,6 +233,7 @@ fun HandoverProviderCard(
     val cardBackground = if (JewelTheme.isDark) Color(0xFF26282B) else Color(0xFFF7F8FA)
     val tint = if (JewelTheme.isDark) ProjectIconTintDark else ProjectIconTintLight
     var usePi by remember(account.name, account.provider, account.home) { mutableStateOf(false) }
+    val piInstallStatus = if (usePi) PiInstaller.status else PiInstaller.Status.Idle
     val cli = if (usePi) CliTools.locatePi() else CliTools.locate(account.provider)
     val needsLogin = usePi && account.provider == Provider.OpenAI && !Pi.signedIn(account)
     val isCliInstalled = cli != null
@@ -283,12 +285,19 @@ fun HandoverProviderCard(
         }
 
         if (!isCliInstalled) {
-            Text(
-                if (usePi) "Install Pi 1.7 or newer from pi.dev" else "${account.provider.binary} is not installed",
-                color = ChangeColors.REMOVED,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            when {
+                !usePi -> Text(
+                    "${account.provider.binary} is not installed",
+                    color = ChangeColors.REMOVED,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                piInstallStatus is PiInstaller.Status.Failed -> {
+                    Text("Could not install Pi. ${piInstallStatus.reason}", color = ChangeColors.REMOVED)
+                    OutlinedButton(onClick = PiInstaller::start) { Text("Retry Pi installation") }
+                }
+                else -> Text("Installing Pi…", color = AgentMuted)
+            }
         }
         if (isCliInstalled && needsLogin) {
             Text(
@@ -345,7 +354,10 @@ fun HandoverProviderCard(
                 CheckboxRow(
                     text = "Use Pi",
                     checked = usePi,
-                    onCheckedChange = { usePi = it },
+                    onCheckedChange = {
+                        usePi = it
+                        if (it) PiInstaller.start()
+                    },
                     modifier = Modifier.align(Alignment.CenterVertically),
                 )
             }

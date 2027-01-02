@@ -376,7 +376,7 @@ object Usage {
         // An expired access token is the normal state for an account idle a few hours; the CLI
         // refreshes it on use. Signed out is when the refresh itself is refused, which is the only
         // part the user can do anything about.
-        Provider.Anthropic -> claudeToken(account) != null
+        Provider.Anthropic -> ClaudeKeychain.oauth(account)?.hasKeychainLogin() == true || fileClaudeToken(account) != null
         Provider.OpenAI -> codexAuth(account) != null
         Provider.Local -> false
         // The refresh token, for the same reason: the CLI spends it for a new access token on use.
@@ -472,11 +472,16 @@ object Usage {
             gate.forget(key)
             return UsageReading.unavailable("not signed in")
         }
-        if (!Login.hasCredentials(account)) return signedOut()
+        val keychain = ClaudeKeychain.oauth(account)
+        val keychainToken = keychain?.freshClaudeAccess()
+        if (keychainToken == null && keychain?.hasKeychainLogin() == true) {
+            // Claude Code owns renewal in Keychain. Poll again after it has refreshed the login.
+            gate.forget(key)
+            return UsageReading(null, null, Instant.now(), note = "signed in · open Claude to refresh usage")
+        }
+        if (keychainToken == null && !Files.isRegularFile(account.credentialFile)) return signedOut()
         gate.held(key)?.let { return it }
-        // Signed out is a local answer, from the credentials file, so it is not held: the first
-        // poll after a sign-in should ask.
-        val token = claudeToken(account) ?: return signedOut()
+        val token = keychainToken ?: fileClaudeToken(account) ?: return signedOut()
         fun unanswered(why: String, retryAfter: Duration? = null): UsageReading {
             Log.info("usage for ${account.name}: $why" + (retryAfter?.let { " (Retry-After ${it.seconds}s)" } ?: ""))
             return gate.unanswered(key, why, retryAfter)
@@ -574,11 +579,19 @@ object Usage {
         }.getOrDefault(emptyList())
     }
 
-    /**
-     * A usable access token for [account], refreshing an expired one and writing the new one back.
-     * Null when the account has no credentials, or its refresh was refused.
-     */
+    /** A usable access token for [account]. Claude Code renews Keychain tokens itself. */
     internal fun claudeToken(account: Account): String? {
+        val keychain = ClaudeKeychain.oauth(account)
+        return if (keychain?.hasKeychainLogin() == true) keychain.freshClaudeAccess() else fileClaudeToken(account)
+    }
+
+    private fun JsonObject.freshClaudeAccess(): String? =
+        this["accessToken"].str()?.takeIf { it.isNotBlank() && (this["expiresAt"].long() ?: 0L) > System.currentTimeMillis() }
+
+    private fun JsonObject.hasKeychainLogin(): Boolean =
+        freshClaudeAccess() != null || !this["refreshToken"].str().isNullOrBlank()
+
+    private fun fileClaudeToken(account: Account): String? {
         val file = account.credentialFile
         val oauth = readOauth(file) ?: return null
         val token = oauth["accessToken"].str()?.takeIf { it.isNotBlank() } ?: return null

@@ -63,7 +63,6 @@ import iondrive.nop.agent.AgentMessages
 import iondrive.nop.agent.Accounts
 import iondrive.nop.agent.Backup
 import iondrive.nop.agent.DEFAULT_CHOICE
-import iondrive.nop.agent.Login
 import iondrive.nop.agent.LocalModel
 import iondrive.nop.agent.NetworkShare
 import iondrive.nop.agent.PiPrompt
@@ -112,7 +111,7 @@ fun AccountsDialog(
     modelsFor: (Account) -> List<String>,
     onSave: (AgentConfig) -> Unit,
     onLogIn: (Account) -> Unit,
-    onLogOut: (Account) -> Unit = { Login.logOut(it) },
+    onLogOut: (Account) -> Unit,
     onClose: () -> Unit,
     /**
      * The project the dialog was opened from, as its agent tabs have it: the root of its repository,
@@ -160,11 +159,7 @@ fun AccountsDialog(
                                 update(draft.copy(accounts = draft.accounts.map { if (it.name == account.name) changed else it }))
                             },
                             onLogIn = { onLogIn(account) },
-                            onLogOut = {
-                                onLogOut(account)
-                                // Bounce the draft so the row's "signed in" line re-reads the file.
-                                update(draft.copy())
-                            },
+                            onLogOut = { onLogOut(account) },
                             offersMove = AccountHomes.offersMove(account),
                             note = moveNote?.takeIf { it.first == account.name }?.second,
                             onMoveHome = {
@@ -336,16 +331,11 @@ private fun AccountEditor(
     /** Spends one of the account's usage-limit resets and says what happened. See [ResetsPanel]. */
     onUseReset: suspend (ResetOffer) -> ResetOutcome,
 ) {
-    // Whether the account can actually be used, which is not the same as whether its credential
-    // file exists: a Claude token sits in that file long after it has died, and an account that
-    // reads "signed in" for a month and then fails three minutes into a session is worse than one
-    // that admits it. The poller already answered this off the composition thread; the file check
-    // is only the stand-in until its first reading lands, because this is drawn on the UI thread
-    // and the real answer costs a network round trip.
+    // The poller can check Keychain and contact the provider off the composition thread.
+    // Until its first reading, a credential file gives file-backed accounts a provisional status.
     val signedIn = when {
-        !Login.hasCredentials(account) -> false
-        reading?.unavailable in setOf("not signed in", "usage API refused the sign-in") -> false
-        else -> true
+        reading != null -> reading.unavailable !in setOf("not signed in", "usage API refused the sign-in")
+        else -> java.nio.file.Files.isRegularFile(account.credentialFile)
     }
 
     Column(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
@@ -384,6 +374,7 @@ private fun AccountEditor(
         ) {
             Text(
                 when {
+                    reading == null && !signedIn -> "checking sign-in…"
                     !signedIn -> reading?.unavailable ?: "not signed in"
                     windows -> reading?.let(::staleLine) ?: "signed in"
                     else -> signedInLine(reading)

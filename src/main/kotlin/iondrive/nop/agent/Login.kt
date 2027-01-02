@@ -3,6 +3,7 @@ package iondrive.nop.agent
 import iondrive.nop.terminal.TerminalSession
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.TimeUnit
 
 /**
  * Signing an account in, by running the vendor's own login.
@@ -80,15 +81,32 @@ object Login {
         Provider.OpenAI, Provider.Antigravity -> mapOf("HOME" to account.home)
     }
 
-    /** Signs the account out by deleting its credential file — no CLI, so it works when one is missing. */
-    fun logOut(account: Account) {
-        if (account.provider == Provider.Local) return
-        runCatching { Files.deleteIfExists(account.credentialFile) }
+    /** Signs the account out of whichever store its CLI uses. */
+    fun logOut(account: Account): Boolean {
+        if (account.provider == Provider.Local) return true
+        if (ClaudeKeychain.oauth(account) != null) {
+            val signedOut = runCatching {
+                val process = ProcessBuilder(CliTools.resolve(Provider.Anthropic), "auth", "logout")
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD)
+                    .apply { environment().putAll(env(account)) }
+                    .start()
+                try {
+                    process.outputStream.close()
+                    process.waitFor(10, TimeUnit.SECONDS) && process.exitValue() == 0
+                } finally {
+                    if (process.isAlive) process.destroyForcibly()
+                }
+            }.getOrDefault(false)
+            if (!signedOut || ClaudeKeychain.oauth(account) != null) return false
+        }
+        return runCatching { Files.deleteIfExists(account.credentialFile) }.isSuccess
     }
 
-    /** Whether the account has a credential file at all. Not proof it still works — see [Usage]. */
+    /** Whether the CLI has saved a login. See [Usage] for whether it still works. */
     fun hasCredentials(account: Account): Boolean =
-        account.provider != Provider.Local && Files.isRegularFile(account.credentialFile)
+        account.provider != Provider.Local &&
+            (Files.isRegularFile(account.credentialFile) || ClaudeKeychain.oauth(account) != null)
 
     private fun credentialParent(account: Account) = account.credentialFile.parent
 

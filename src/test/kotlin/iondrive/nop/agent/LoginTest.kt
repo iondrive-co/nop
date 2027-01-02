@@ -53,6 +53,13 @@ class LoginTest {
     }
 
     @Test
+    fun `claude keychain services are scoped to the config directory`() {
+        val home = Path.of("/Users/example")
+        assertEquals("Claude Code-credentials", ClaudeKeychain.service(home.resolve(".claude").toString(), home))
+        assertEquals("Claude Code-credentials-2c14e3e1", ClaudeKeychain.service("/Users/example/claude-work", home))
+    }
+
+    @Test
     fun `codex logs out first, so a half-finished session can't make the login a no-op`(@TempDir tmp: Path) {
         val command = Login.command(account(Provider.OpenAI, tmp))
 

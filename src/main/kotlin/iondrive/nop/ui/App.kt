@@ -2585,8 +2585,8 @@ fun App(
                     val run = terminals.open(session)
                     session.onExit = { code ->
                         scope.launch {
-                            val hasCreds = Login.hasCredentials(account)
-                            if (code == 0 && hasCreds) {
+                            val signedIn = code == 0 && withContext(Dispatchers.IO) { Login.hasCredentials(account) }
+                            if (signedIn) {
                                 Usage.clearAuthCache()
                                 val reading = withContext(Dispatchers.IO) { runCatching { Usage.read(account) }.getOrNull() }
                                 if (reading != null) agentUsage[account.name] = reading
@@ -2604,8 +2604,14 @@ fun App(
                     showSession(ToolTab.Terminal)
                 },
                 onLogOut = { account ->
-                    Login.logOut(account)
-                    agentUsage[account.name] = UsageReading.unavailable("not signed in")
+                    scope.launch {
+                        if (withContext(Dispatchers.IO) { Login.logOut(account) }) {
+                            Usage.invalidate(account)
+                            agentUsage[account.name] = UsageReading.unavailable("not signed in")
+                        } else {
+                            Log.warn("could not sign out ${account.name}")
+                        }
+                    }
                 },
                 onClose = { showAccounts = false },
             )

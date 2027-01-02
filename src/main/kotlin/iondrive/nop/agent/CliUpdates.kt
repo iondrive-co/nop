@@ -87,19 +87,24 @@ object CliUpdates {
 
     private val UPDATABLE_PROVIDERS = listOf(Provider.OpenAI, Provider.Anthropic)
 
-    /** Closed stdin prevents prompts; output goes to disk so a full pipe cannot stall the installer. */
     internal fun update(binary: Path, timeout: Duration = Duration.ofMinutes(5)): Outcome {
+        val builder = ProcessBuilder(binary.toString(), "update")
+            .directory(File(System.getProperty("user.home")))
+        // Desktop launches may lack the install directory in PATH. Native installers use it
+        // to find their launcher and otherwise try to repair the user's shell configuration.
+        builder.environment()["PATH"] = binary.toAbsolutePath().parent.toString() +
+            File.pathSeparator + builder.environment()["PATH"].orEmpty()
+        return runCommand(builder, timeout)
+    }
+
+    /** Closed stdin prevents prompts; output goes to disk so a full pipe cannot stall the command. */
+    internal fun runCommand(builder: ProcessBuilder, timeout: Duration): Outcome {
         val output = Files.createTempFile("nop-cli-update-", ".log")
         try {
-            val builder = ProcessBuilder(binary.toString(), "update")
-                .directory(File(System.getProperty("user.home")))
+            val process = builder
                 .redirectErrorStream(true)
                 .redirectOutput(output.toFile())
-            // Desktop launches may lack the install directory in PATH. Native installers use it
-            // to find their launcher and otherwise try to repair the user's shell configuration.
-            builder.environment()["PATH"] = binary.toAbsolutePath().parent.toString() +
-                File.pathSeparator + builder.environment()["PATH"].orEmpty()
-            val process = builder.start()
+                .start()
             try {
                 process.outputStream.close()
                 if (!process.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS)) {

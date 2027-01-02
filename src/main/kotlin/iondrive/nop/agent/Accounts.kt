@@ -59,9 +59,8 @@ data class Account(
     val usesCodex: Boolean get() = provider == Provider.OpenAI && !usePi
 
     /**
-     * The file this account's login is kept in. Its presence is a necessary condition for being
-     * logged in, never a sufficient one — a Claude token can be there and long dead, which is why
-     * [Usage] re-checks rather than trusting the file.
+     * The file this account's CLI uses for on-disk credentials. Claude Code can also store its
+     * login in macOS Keychain. [Usage] checks whether the stored login is still usable.
      *
      * Antigravity's is the one nop has to hold the CLI to: `agy` writes it there only while it
      * believes the OS keyring is unusable, which is a belief [Antigravity] keeps current.
@@ -360,5 +359,5 @@ object Accounts {
     private fun defaultLogins(home: Path): List<Account> = listOf(
         Account("claude", Provider.Anthropic, home.resolve(".claude").toString()),
         Account("codex", Provider.OpenAI, home.toString()),
-    ).filter { Files.isRegularFile(it.credentialFile) }
+    ).filter(Login::hasCredentials)
 }

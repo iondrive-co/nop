@@ -27,7 +27,7 @@ object CliTools {
     fun locate(provider: Provider): Path? = locate(provider.binary)
 
     /** A nop-specific install can coexist with a shell launcher that forces a shared Pi profile. */
-    fun locatePi(): Path? = Accounts.dataRoot().resolve("pi/bin/pi").takeIf { it.toFile().canExecute() } ?: locate("pi")
+    fun locatePi(): Path? = PiInstaller.locate(Accounts.dataRoot()) ?: locate("pi")
 
     private fun locate(name: String): Path? {
         val onPath = System.getenv("PATH").orEmpty()
