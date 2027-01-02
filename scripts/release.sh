@@ -5,8 +5,8 @@
 # which builds .deb/.msi/.dmg on Linux/Windows/macOS runners and attaches them to a fresh
 # GitHub release.
 #
-# First it runs the Linux checks of ci.yml and release.yml here, with scripts/ci-local.sh, and
-# releases nothing if any of them fails.
+# On Linux, scripts/ci-local.sh must pass before tagging. On macOS, GitHub Actions
+# runs the Linux checks after the tag push and before publishing.
 #
 # Pass an explicit version to override the auto-bump:
 #     scripts/release.sh           # auto-bump (e.g. 1.1.9 -> 1.2.0)
@@ -71,13 +71,15 @@ if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
     exit 1
 fi
 
-# The release workflow runs once the tag is pushed and blocks publishing if any check or
-# platform build fails. Run its Linux checks here first so a failing commit never gets tagged.
 HEAD_BEFORE="$(git rev-parse HEAD)"
-echo "Running GitHub's Linux checks here first (scripts/ci-local.sh, around 20 minutes)."
-if ! "$REPO_ROOT/scripts/ci-local.sh" --commit "$HEAD_BEFORE" --version "$VERSION"; then
-    echo "Not releasing $TAG: the local Linux checks failed." >&2
-    exit 1
+if [[ "$(uname -s)" == Darwin ]]; then
+    echo "Skipping local Linux checks on macOS. GitHub Actions will run them after $TAG is pushed, before publishing."
+else
+    echo "Running GitHub's Linux checks here first (scripts/ci-local.sh, around 20 minutes)."
+    if ! "$REPO_ROOT/scripts/ci-local.sh" --commit "$HEAD_BEFORE" --version "$VERSION"; then
+        echo "Not releasing $TAG: the local Linux checks failed." >&2
+        exit 1
+    fi
 fi
 if [[ "$(git rev-parse HEAD)" != "$HEAD_BEFORE" || -n "$(git status --porcelain)" ]]; then
     echo "Not releasing $TAG: the checkout changed while the checks ran. Run scripts/release.sh again." >&2

@@ -102,7 +102,7 @@ class ReleaseWorkflowTest(unittest.TestCase):
         ):
             self.assertIn(expected, self.jobs['build'])
 
-    def test_release_script_stops_before_tagging_if_local_checks_fail(self):
+    def test_release_script_requires_local_checks_on_linux_but_not_macos(self):
         with TemporaryDirectory() as scratch:
             repo = Path(scratch)
             scripts = repo / 'scripts'
@@ -119,21 +119,32 @@ class ReleaseWorkflowTest(unittest.TestCase):
                     'rev-parse --abbrev-ref HEAD') echo main ;;
                     'rev-parse -q --verify '*) exit 1 ;;
                     'rev-parse HEAD') echo candidate ;;
-                    *) printf 'git %s\\n' "$*" >> "$CI_CALLS"; exit 9 ;;
+                    'diff --cached --quiet') exit 1 ;;
+                    *) printf 'git %s\\n' "$*" >> "$CI_CALLS" ;;
                 esac
                 '''))
             preflight = scripts / 'ci-local.sh'
             preflight.write_text('#!/bin/bash\nprintf "%s\\n" "$*" >> "$CI_CALLS"\nexit 1\n')
-            for stub in (git, preflight):
+            uname = repo / 'uname'
+            uname.write_text('#!/bin/bash\necho "$TEST_OS"\n')
+            for stub in (git, preflight, uname):
                 stub.chmod(0o755)
             calls = repo / 'calls'
             env = dict(os.environ, PATH=f'{repo}:{os.environ["PATH"]}', CI_CALLS=str(calls),
-                       NOP_RELEASE_SKIP_LOCAL_CI='1')
+                       TEST_OS='Linux', NOP_RELEASE_SKIP_LOCAL_CI='1')
             result = subprocess.run(['bash', str(release)], env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
             self.assertIn('local Linux checks failed', result.stderr)
             self.assertEqual(calls.read_text().splitlines(), ['--commit candidate --version 3.2.2'])
             self.assertEqual((repo / 'build.gradle.kts').read_text(), 'packageVersion = "3.2.1"\n')
+
+            calls.unlink()
+            env['TEST_OS'] = 'Darwin'
+            result = subprocess.run(['bash', str(release)], env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn('Skipping local Linux checks on macOS', result.stdout)
+            self.assertEqual(calls.read_text().splitlines()[-2:], ['git push origin main', 'git push origin v3.2.2'])
+            self.assertEqual((repo / 'build.gradle.kts').read_text(), 'packageVersion = "3.2.2"\n')
 
     def test_ci_local_keeps_temporary_files_on_the_scratch_disk(self):
         # A runner's /tmp is on disk; a local /tmp may be tmpfs.
